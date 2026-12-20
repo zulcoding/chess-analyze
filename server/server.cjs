@@ -36,12 +36,18 @@ function validateBuild(root = ROOT) {
     try { stat = fs.statSync(abs); } catch { missing.push(rel); return; }
     if (!stat.isFile()) { missing.push(rel + ' (not a regular file)'); return; }
     if (stat.size === 0) { missing.push(rel + ' (empty)'); return; }
-    try { fs.accessSync(abs, fs.constants.R_OK); }
-    catch { missing.push(rel + ' (unreadable)'); }
+    // accessSync alone can pass on files that then fail to read (stale
+    // NFS/FUSE handles, ACL quirks): actually read the first byte.
+    try {
+      const fd = fs.openSync(abs, 'r');
+      try { if (fs.readSync(fd, Buffer.alloc(1), 0, 1, 0) !== 1) missing.push(rel + ' (unreadable)'); }
+      finally { fs.closeSync(fd); }
+    } catch { missing.push(rel + ' (unreadable)'); }
   };
   for (const rel of REQUIRED_BUILD_FILES) check(rel);
   let html = '';
-  try { html = fs.readFileSync(path.join(root, 'index.html'), 'utf8'); } catch { /* already reported */ }
+  try { html = fs.readFileSync(path.join(root, 'index.html'), 'utf8'); }
+  catch { if (!missing.some((m) => m.startsWith('index.html'))) missing.push('index.html (unreadable)'); }
   for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
     const ref = m[1].split(/[?#]/)[0];
     if (!ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref)) continue; // data:, http:, anchors

@@ -57,7 +57,38 @@ try {
   const level = await page.$eval('#bot-level', (el) => el.value);
   if (level !== 'elo:2000') fail(`strength chip did not mirror select (got ${level})`);
 
+  // Chessground board: 32 SVG pieces, analysis click e2->e4 moves pawn.
+  await page.$eval('.tab[data-tab="analysis"]', (el) => el.click());
+  await new Promise((r) => setTimeout(r, 300));
+  const pieces = await page.$$eval('#board cg-board piece', (els) => els.length);
+  if (pieces !== 32) fail(`expected 32 chessground pieces, got ${pieces}`);
+  await page.$eval('#board', (el) => el.scrollIntoView({ block: 'center' }));
+  await new Promise((r) => setTimeout(r, 200));
+  const box = await page.$eval('#board cg-board', (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width }; });
+  const sq = (f, rank) => [box.x + box.w * (f + 0.5) / 8, box.y + box.w * (8 - rank + 0.5) / 8];
+  await page.mouse.click(...sq(4, 2)); // e2 select
+  await new Promise((r) => setTimeout(r, 200));
+  await page.mouse.click(...sq(4, 4)); // e4 dest
+  await new Promise((r) => setTimeout(r, 400));
+  const fen = await page.$eval('#board', (el) => el.dataset.fen);
+  const EXPECTED_E4 = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
+  if (fen !== EXPECTED_E4) fail(`exact FEN after real e2-e4 input: got ${fen}, want ${EXPECTED_E4} (e4 filled, e2 empty)`);
+  // Negative readonly: review tab (no retry) real click e7->e5 must not move.
+  await page.$eval('.tab[data-tab="review"]', (el) => el.click());
+  await new Promise((r) => setTimeout(r, 300));
+  await page.$eval('#board', (el) => el.scrollIntoView({ block: 'center' }));
+  await new Promise((r) => setTimeout(r, 200));
+  const box2 = await page.$eval('#board cg-board', (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width }; });
+  const sq2 = (f, rank) => [box2.x + box2.w * (f + 0.5) / 8, box2.y + box2.w * (8 - rank + 0.5) / 8];
+  const fenBefore = await page.$eval('#board', (el) => el.dataset.fen);
+  await page.mouse.click(...sq2(4, 7));
+  await new Promise((r) => setTimeout(r, 200));
+  await page.mouse.click(...sq2(4, 5));
+  await new Promise((r) => setTimeout(r, 400));
+  const fenAfter = await page.$eval('#board', (el) => el.dataset.fen);
+  if (fenAfter !== fenBefore) fail(`readonly review board moved: ${fenBefore} -> ${fenAfter}`);
+
   if (errors.length) fail('page errors: ' + errors.join('; '));
   await browser.close();
-  console.log('browser-fixture: tab/chip wiring OK (source, PGN tab, sample, depth 15, main tabs, strength chip)');
+  console.log('browser-fixture: tab/chip wiring + chessground board OK (32 SVG pieces, e2-e4 click)');
 } finally { server.kill(); }

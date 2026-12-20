@@ -1,4 +1,8 @@
 import './app.css';
+import { Chessground } from '@lichess-org/chessground';
+import '@lichess-org/chessground/assets/chessground.base.css';
+import '@lichess-org/chessground/assets/chessground.cburnett.css';
+import { legalDests, arrowShapes, badgeShape, BOARD_BRUSHES } from './board';
 // @ts-ignore vendored static asset, external in vite.config.ts
 import { Chess } from '/vendor/chess.js';
 import { Engine } from './engine';
@@ -6,7 +10,7 @@ import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval,
 import { canUseReplayControls, canCollapseMovesSheet, createReplayAutoplay } from './replay-guards';
 
 const $ = (id: string): any => document.getElementById(id);
-const PIECES = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+const PROMO_ROLES = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight' };
 const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const SAMPLE_PGN = `[Event "Opera Game"]
 [Site "Paris"]
@@ -70,22 +74,42 @@ function interactive() {
   return !!state.retry && !state.retry.locked; // review tab: only during retry, locked after verdict
 }
 
-// ---------- Board rendering ----------
+// ---------- Board rendering (chessground + SVG pieces/arrows) ----------
 const boardEl = $('board');
-function squareXY(sq) {
-  const file = sq.charCodeAt(0) - 97, rank = +sq[1] - 1;
-  const x = state.orientation === 'w' ? file : 7 - file;
-  const y = state.orientation === 'w' ? 7 - rank : rank;
-  return { x, y };
-}
-function xySquare(x, y) {
-  const file = state.orientation === 'w' ? x : 7 - x;
-  const rank = state.orientation === 'w' ? 7 - y : y;
-  return 'abcdefgh'[file] + (rank + 1);
+let ground = null;
+function boardShapes(chess, lastMove) {
+  const shapes = [];
+  if ($('chk-arrow').checked) {
+    const arrows = [];
+    if (state.tab === 'review' && state.review && state.game) {
+      const pos = state.review.positions[state.ply];
+      const played = state.game.moves[state.ply];
+      const playedUci = played ? played.from + played.to + (played.promotion || '') : null;
+      if (pos?.best && playedUci && pos.best !== playedUci) {
+        arrows.push({ from: played.from, to: played.to, brush: 'red' });
+        arrows.push({ from: pos.best.slice(0, 2), to: pos.best.slice(2, 4), brush: 'green' });
+      } else if (pos?.best) {
+        arrows.push({ from: pos.best.slice(0, 2), to: pos.best.slice(2, 4), brush: 'green' });
+      }
+    }
+    if (state.tab === 'analysis' && state.analysisLines?.length) {
+      const second = state.analysisLines[1]?.pv?.[0];
+      const first = state.analysisLines[0]?.pv?.[0];
+      if (second && second !== first) arrows.push({ from: second.slice(0, 2), to: second.slice(2, 4), brush: 'grey' });
+      if (first) arrows.push({ from: first.slice(0, 2), to: first.slice(2, 4), brush: 'green' });
+    }
+    shapes.push(...arrowShapes(arrows));
+  }
+  if (state.tab === 'review' && state.review && state.ply > 0 && lastMove) {
+    const label = state.review.labels[state.ply - 1];
+    if (label && ['brilliant', 'great', 'best', 'inaccuracy', 'mistake', 'miss', 'blunder'].includes(label)) {
+      shapes.push(badgeShape(lastMove.to, LABELS[label].icon, LABELS[label].color));
+    }
+  }
+  return shapes;
 }
 function renderBoard() {
   const chess = currentChess();
-  const board = chess.board();
   let lastMove = null;
   if (state.tab === 'review' && state.game && state.ply > 0) lastMove = state.game.moves[state.ply - 1];
   if (state.tab === 'analysis' && state.analysisHistory.length) lastMove = state.analysisHistory[state.analysisHistory.length - 1];
@@ -93,70 +117,38 @@ function renderBoard() {
     const h = state.bot.chess.history({ verbose: true });
     if (h.length) lastMove = h[h.length - 1];
   }
-  let html = '';
-  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
-    const sq = xySquare(x, y);
-    const light = (x + y) % 2 === 0;
-    const cls = ['sq', light ? 'light' : 'dark'];
-    if (lastMove && (sq === lastMove.from || sq === lastMove.to)) cls.push('last');
-    if (state.selected === sq) cls.push('sel');
-    let inner = '';
-    if (x === 0) inner += `<span class="coord rank">${sq[1]}</span>`;
-    if (y === 7) inner += `<span class="coord file">${sq[0]}</span>`;
-    const target = state.legalTargets.find((m) => m.to === sq);
-    if (target) inner += target.captured ? '<span class="ring"></span>' : '<span class="dot"></span>';
-    html += `<div class="${cls.join(' ')}" data-sq="${sq}" style="left:${x * 12.5}%;top:${y * 12.5}%">${inner}</div>`;
-  }
-  // pieces
-  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
-    const cell = board[r][f];
-    if (!cell) continue;
-    const { x, y } = squareXY(cell.square);
-    let badge = '';
-    if (state.tab === 'review' && state.review && state.ply > 0 && lastMove && cell.square === lastMove.to) {
-      const label = state.review.labels[state.ply - 1];
-      if (label && ['brilliant', 'great', 'best', 'inaccuracy', 'mistake', 'miss', 'blunder'].includes(label)) {
-        badge = `<span class="badge" style="background:${LABELS[label].color}">${LABELS[label].icon}</span>`;
-      }
-    }
-    html += `<div class="piece ${cell.color}" data-sq="${cell.square}" style="left:${x * 12.5}%;top:${y * 12.5}%">${PIECES[cell.type]}${badge}</div>`;
-  }
-  html += '<svg id="arrows" viewBox="0 0 800 800"></svg>';
-  boardEl.innerHTML = html;
-  drawArrows();
+  const canMove = interactive();
+  const turn = chess.turn() === 'w' ? 'white' : 'black';
+  const config: any = {
+    fen: chess.fen(),
+    orientation: state.orientation === 'w' ? 'white' : 'black',
+    turnColor: turn,
+    check: chess.inCheck() ? turn : false,
+    lastMove: lastMove ? [lastMove.from, lastMove.to] : undefined,
+    coordinates: true,
+    // Bind input once: chessground only binds handlers when created
+    // non-viewOnly, and ground.set() never rebinds. Readonly is gated
+    // by movable.color/dests below + tryUserMove's interactive() guard.
+    viewOnly: false,
+    highlight: { lastMove: true, check: true },
+    animation: { enabled: true, duration: 180 },
+    movable: {
+      free: false,
+      color: canMove ? turn : undefined,
+      dests: canMove ? legalDests(chess.moves({ verbose: true })) : new Map(),
+      showDests: true,
+      events: { after: (orig, dest) => { tryUserMove(orig, dest); } },
+    },
+    draggable: { enabled: canMove, showGhost: true },
+    selectable: { enabled: canMove },
+    premovable: { enabled: false },
+    drawable: { enabled: false, visible: true, brushes: BOARD_BRUSHES, autoShapes: boardShapes(chess, lastMove) },
+  };
+  boardEl.dataset.fen = chess.fen();
+  if (!ground) ground = Chessground(boardEl, config);
+  else ground.set(config);
   renderEval();
   renderPlayers();
-}
-function drawArrow(from, to, color, width = 16, opacity = 0.75) {
-  const svg = $('arrows'); if (!svg) return;
-  const a = squareXY(from), b = squareXY(to);
-  const x1 = a.x * 100 + 50, y1 = a.y * 100 + 50, x2 = b.x * 100 + 50, y2 = b.y * 100 + 50;
-  const ang = Math.atan2(y2 - y1, x2 - x1);
-  const hx = x2 - Math.cos(ang) * 34, hy = y2 - Math.sin(ang) * 34;
-  const p1x = x2 - Math.cos(ang - 0.45) * 42, p1y = y2 - Math.sin(ang - 0.45) * 42;
-  const p2x = x2 - Math.cos(ang + 0.45) * 42, p2y = y2 - Math.sin(ang + 0.45) * 42;
-  svg.innerHTML += `<g opacity="${opacity}"><line x1="${x1}" y1="${y1}" x2="${hx}" y2="${hy}" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/><polygon points="${x2},${y2} ${p1x},${p1y} ${p2x},${p2y}" fill="${color}"/></g>`;
-}
-function drawArrows() {
-  if (!$('chk-arrow').checked) return;
-  if (state.tab === 'review' && state.review && state.game) {
-    const pos = state.review.positions[state.ply];
-    const played = state.game.moves[state.ply];
-    const playedUci = played ? played.from + played.to + (played.promotion || '') : null;
-    if (pos?.best && playedUci && pos.best !== playedUci) {
-      // Played move faint red, engine best in the accent green on top.
-      drawArrow(played.from, played.to, '#c0564f', 12, 0.5);
-      drawArrow(pos.best.slice(0, 2), pos.best.slice(2, 4), '#7da05c');
-    } else if (pos?.best) {
-      drawArrow(pos.best.slice(0, 2), pos.best.slice(2, 4), '#7da05c');
-    }
-  }
-  if (state.tab === 'analysis' && state.analysisLines?.length) {
-    const second = state.analysisLines[1]?.pv?.[0];
-    const first = state.analysisLines[0]?.pv?.[0];
-    if (second && second !== first) drawArrow(second.slice(0, 2), second.slice(2, 4), '#a3a099', 11, 0.45);
-    if (first) drawArrow(first.slice(0, 2), first.slice(2, 4), '#7da05c');
-  }
 }
 function setEval(whiteCp, mateWhite) {
   const win = mateWhite != null ? (mateWhite > 0 ? 100 : 0) : winPercent(whiteCp);
@@ -207,56 +199,13 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// ---------- Board interaction ----------
-let drag = null;
-function boardSquareFromEvent(e) {
-  const rect = boardEl.getBoundingClientRect();
-  const x = Math.floor((e.clientX - rect.left) / rect.width * 8);
-  const y = Math.floor((e.clientY - rect.top) / rect.height * 8);
-  if (x < 0 || x > 7 || y < 0 || y > 7) return null;
-  return xySquare(x, y);
-}
-boardEl.addEventListener('pointerdown', (e) => {
-  if (!interactive()) return;
-  const sq = boardSquareFromEvent(e);
-  if (!sq) return;
-  const chess = currentChess();
-  if (state.selected && state.legalTargets.some((m) => m.to === sq)) {
-    tryUserMove(state.selected, sq);
-    return;
-  }
-  const piece = chess.get(sq);
-  if (piece && piece.color === chess.turn()) {
-    state.selected = sq;
-    state.legalTargets = chess.moves({ square: sq, verbose: true });
-    drag = { from: sq, el: boardEl.querySelector(`.piece[data-sq="${sq}"]`) };
-    renderBoard();
-    drag.el = boardEl.querySelector(`.piece[data-sq="${sq}"]`);
-  } else {
-    state.selected = null; state.legalTargets = [];
-    renderBoard();
-  }
-});
-boardEl.addEventListener('pointermove', (e) => {
-  if (!drag?.el) return;
-  const rect = boardEl.getBoundingClientRect();
-  drag.el.classList.add('dragging');
-  drag.el.style.left = ((e.clientX - rect.left) / rect.width * 100 - 6.25) + '%';
-  drag.el.style.top = ((e.clientY - rect.top) / rect.height * 100 - 6.25) + '%';
-});
-boardEl.addEventListener('pointerup', (e) => {
-  if (!drag) return;
-  const sq = boardSquareFromEvent(e);
-  const from = drag.from;
-  drag = null;
-  if (sq && sq !== from && state.legalTargets.some((m) => m.to === sq)) tryUserMove(from, sq);
-  else renderBoard();
-});
+// Board interaction is chessground movable/draggable; moves land in tryUserMove.
 function askPromotion(color) {
   return new Promise((resolve) => {
     const modal = $('promo-modal');
+    $('promo-choices').className = 'cg-wrap';
     $('promo-choices').innerHTML = ['q', 'r', 'b', 'n']
-      .map((p) => `<button data-p="${p}" style="color:${color === 'w' ? '#fafafa' : '#222'}">${PIECES[p]}</button>`).join('');
+      .map((p) => `<button data-p="${p}" aria-label="Promote to ${PROMO_ROLES[p]}"><piece class="${PROMO_ROLES[p]} ${color === 'w' ? 'white' : 'black'} promo-piece"></piece></button>`).join('');
     modal.hidden = false;
     $('promo-choices').querySelectorAll('button').forEach((b) => {
       b.onclick = () => { modal.hidden = true; resolve(b.dataset.p); };
@@ -264,9 +213,10 @@ function askPromotion(color) {
   });
 }
 async function tryUserMove(from, to) {
+  if (!interactive()) { renderBoard(); return; }
   const chess = currentChess();
   const cand = chess.moves({ square: from, verbose: true }).filter((m) => m.to === to);
-  if (!cand.length) return;
+  if (!cand.length) { renderBoard(); return; }
   let promotion;
   if (cand.some((m) => m.promotion)) promotion = await askPromotion(chess.turn());
   state.selected = null; state.legalTargets = [];
