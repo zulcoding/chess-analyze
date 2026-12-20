@@ -12,7 +12,7 @@ jobs:
         with:
           node-version: 22
       - name: Unit tests
-        run: node --test test/chess-math.test.mjs
+        run: node --test test/*.test.mjs
       - name: Syntax check
         run: |
           node --check server/server.cjs

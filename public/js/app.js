@@ -1,5 +1,5 @@
 import { Chess } from '/vendor/chess.js';
-import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval } from '/js/chess-math.js?v=3';
+import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=4';
 
 const $ = (id) => document.getElementById(id);
 const PIECES = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
@@ -38,19 +38,23 @@ class Engine {
     this.queue = Promise.resolve();
     this.pending = null;
     this.ready = this.init();
+    this.ready.catch(() => {}); // surfaced per-search instead
   }
   init() {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const multi = self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined';
       const file = multi ? '/engine/stockfish-19-lite.js' : '/engine/stockfish-19-lite-single.js';
       this.mode = multi ? 'multi-thread' : 'single-thread';
       this.worker = new Worker(file);
       this.worker.onmessage = (e) => this.onLine(String(e.data));
-      this.worker.onerror = () => { $('engine-status').textContent = 'engine: failed to load'; };
+      this.worker.onerror = () => this.fail(new Error('engine worker failed to load'));
       this._uciResolve = resolve;
+      this._uciReject = reject;
+      this._initTimer = setTimeout(
+        () => this.fail(new Error('engine worker did not initialize within 15s')), 15000);
       this.send('uci');
-      setTimeout(() => resolve(), 15000); // never hang the UI
     }).then(async () => {
+      clearTimeout(this._initTimer);
       const threads = this.mode === 'multi-thread'
         ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
       this.send(`setoption name Threads value ${threads}`);
@@ -59,9 +63,26 @@ class Engine {
       $('engine-status').textContent = `engine: Stockfish 19 lite · ${this.mode} · ${threads} thread${threads > 1 ? 's' : ''}`;
     });
   }
+  // Terminate the worker, reject anything pending, and start a fresh worker
+  // so the next search is usable even if the old one never replies.
+  fail(err) {
+    clearTimeout(this._initTimer);
+    if (this._uciReject) { this._uciReject(err); this._uciResolve = null; this._uciReject = null; }
+    if (this.pending) {
+      const p = this.pending; this.pending = null;
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    try { this.worker.terminate(); } catch { /* already gone */ }
+    $('engine-status').textContent = 'engine: restarting…';
+    this.ready = this.init();
+    this.ready.catch(() => { $('engine-status').textContent = 'engine: failed to load'; });
+  }
   send(cmd) { this.worker.postMessage(cmd); }
   onLine(line) {
-    if (line === 'uciok' && this._uciResolve) { this._uciResolve(); this._uciResolve = null; return; }
+    if (line === 'uciok' && this._uciResolve) {
+      this._uciResolve(); this._uciResolve = null; this._uciReject = null; return;
+    }
     const p = this.pending;
     if (!p) return;
     if (line.startsWith('info ') && line.includes(' pv ')) {
@@ -78,15 +99,20 @@ class Engine {
     } else if (line.startsWith('bestmove')) {
       const best = line.split(/\s+/)[1];
       this.pending = null;
+      clearTimeout(p.timer);
       p.resolve({ bestmove: best === '(none)' ? null : best, lines: p.lines.filter(Boolean) });
     }
   }
-  // opts: {depth, movetime, multipv, skill, elo, onInfo}
+  // opts: {depth, movetime, multipv, skill, elo, onInfo, timeoutMs}
   search(fen, opts = {}) {
     const run = async () => {
       await this.ready;
-      return new Promise((resolve) => {
-        this.pending = { lines: [], resolve, onInfo: opts.onInfo };
+      return new Promise((resolve, reject) => {
+        const timeoutMs = opts.timeoutMs || Math.max(30000, (opts.movetime || 0) * 10);
+        const timer = setTimeout(
+          () => this.fail(new Error(`engine search timed out after ${Math.round(timeoutMs / 1000)}s`)),
+          timeoutMs);
+        this.pending = { lines: [], resolve, reject, onInfo: opts.onInfo, timer };
         if (opts.skill !== undefined) {
           this.send('setoption name UCI_LimitStrength value false');
           this.send(`setoption name Skill Level value ${opts.skill}`);
@@ -107,7 +133,16 @@ class Engine {
     this.queue = result.catch(() => {});
     return result;
   }
-  stop() { if (this.pending) this.send('stop'); }
+  // Ask the engine to stop; if it does not answer with bestmove promptly,
+  // restart the worker and reject the pending search as cancelled.
+  stop() {
+    const p = this.pending;
+    if (!p) return;
+    this.send('stop');
+    setTimeout(() => {
+      if (this.pending === p) this.fail(new Error('cancelled'));
+    }, 1500);
+  }
 }
 const engine = new Engine();
 
@@ -126,6 +161,8 @@ const state = {
   retry: null,         // {queue:[ply...], idx}
   reviewing: false,
   cancelReview: false,
+  gameGen: 0,   // increments on every game load; stale reviews must not publish
+  reviewGen: 0,
 };
 
 function currentChess() {
@@ -334,8 +371,9 @@ async function tryUserMove(from, to) {
     const mv = state.analysis.move({ from, to, promotion });
     if (mv) { state.analysisHistory.push(mv); renderBoard(); analyzePosition(); }
   } else if (state.tab === 'play' && state.bot) {
-    const mv = state.bot.chess.move({ from, to, promotion });
-    if (mv) { renderBoard(); afterBotGameMove(); }
+    let mv;
+    try { mv = state.bot.chess.move({ from, to, promotion }); } catch { mv = null; }
+    if (mv) { state.bot.gen++; renderBoard(); afterBotGameMove(); }
   } else if (state.retry) {
     checkRetryMove(from, to, promotion);
   }
@@ -355,6 +393,14 @@ function loadPgn(pgn, sourceLabel = '') {
     const m = line.match(/^\[(\w+)\s+"(.*)"\]/);
     if (m) headers[m[1]] = m[2];
   }
+  // New game invalidates any in-flight review/retry from the previous game.
+  state.gameGen++;
+  state.reviewGen++;
+  if (state.reviewing) { state.cancelReview = true; engine.stop(); }
+  state.reviewing = false;
+  $('btn-review').disabled = false;
+  $('btn-cancel').hidden = true;
+  $('review-progress').hidden = true;
   state.game = { headers, moves, fens, pgn, sourceLabel };
   state.review = null;
   state.ply = 0;
@@ -394,25 +440,45 @@ function materialBalance(chess) {
   return bal;
 }
 
+async function pgnIdentity(pgn) {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pgn));
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return 'len' + pgn.length + ':' + hashCode(pgn);
+  }
+}
+
 async function runReview() {
   if (!state.game) { $('import-error').textContent = 'Import a game first (or load the sample).'; return; }
   if (state.reviewing) return;
+  const game = state.game;
+  const gen = ++state.reviewGen;
+  const gameGen = state.gameGen;
+  const stale = () => gen !== state.reviewGen || gameGen !== state.gameGen || state.game !== game;
   const depth = +$('review-depth').value;
-  const cacheKey = 'review:v2:' + hashCode(state.game.pgn) + ':' + depth;
-  const cached = localStorage.getItem(cacheKey);
+  const pgnHash = await pgnIdentity(game.pgn);
+  if (stale()) return;
+  const cacheKey = 'review:v3:' + pgnHash + ':' + depth;
+  let cached = null;
+  try { cached = localStorage.getItem(cacheKey); } catch { cached = null; /* storage blocked = cache miss */ }
   if (cached) {
-    try { state.review = JSON.parse(cached); finishReview(); return; } catch { /* re-run */ }
+    try {
+      const hit = validateReviewCache(JSON.parse(cached), { pgnHash, depth, moves: game.moves.length });
+      if (hit) { state.review = hit; finishReview(); return; }
+    } catch { /* corrupt cache: re-run */ }
   }
   state.reviewing = true;
   state.cancelReview = false;
   $('btn-review').disabled = true;
   $('btn-cancel').hidden = false;
   $('review-progress').hidden = false;
-  const { fens, moves } = state.game;
+  const { fens, moves } = game;
   const positions = [];
   const started = performance.now();
   try {
     for (let i = 0; i < fens.length; i++) {
+      if (stale()) throw new Error('cancelled');
       if (state.cancelReview) { engine.stop(); throw new Error('cancelled'); }
       const chess = new Chess(fens[i]);
       const turn = chess.turn();
@@ -440,13 +506,16 @@ async function runReview() {
       $('progress-text').textContent = `Analyzing position ${i + 1}/${fens.length} · depth ${depth}`;
     }
   } catch (err) {
-    if (err.message !== 'cancelled') $('import-error').textContent = 'Review failed: ' + err.message;
-    state.reviewing = false;
-    $('btn-review').disabled = false;
-    $('btn-cancel').hidden = true;
-    $('review-progress').hidden = true;
+    if (!stale()) {
+      if (err.message !== 'cancelled') $('import-error').textContent = 'Review failed: ' + err.message;
+      state.reviewing = false;
+      $('btn-review').disabled = false;
+      $('btn-cancel').hidden = true;
+      $('review-progress').hidden = true;
+    }
     return;
   }
+  if (stale()) return; // a newer game owns the UI now; do not publish
   // Classify each move
   const labels = [];
   const accMoves = [];
@@ -478,7 +547,9 @@ async function runReview() {
     positions, labels, accuracy: gameAccuracy(null, accMoves), depth,
     seconds: Math.round((performance.now() - started) / 100) / 10,
   };
-  try { localStorage.setItem(cacheKey, JSON.stringify(state.review)); } catch { /* storage full */ }
+  try {
+    localStorage.setItem(cacheKey, JSON.stringify({ v: 3, pgnHash, depth, review: state.review }));
+  } catch { /* storage full/blocked */ }
   state.reviewing = false;
   $('btn-review').disabled = false;
   $('btn-cancel').hidden = true;
@@ -583,8 +654,9 @@ $('eval-graph').addEventListener('click', (e) => {
   const frac = (e.clientX - rect.left) / rect.width;
   goToPly(Math.round(frac * state.game.moves.length));
 });
-function goToPly(ply) {
+function goToPly(ply, internal = false) {
   if (!state.game) return;
+  if (state.retry && !internal) return; // puzzle position is locked during retry
   state.ply = Math.max(0, Math.min(state.game.moves.length, ply));
   state.selected = null; state.legalTargets = [];
   renderBoard();
@@ -600,18 +672,18 @@ function startRetry() {
     .map((l, i) => (['inaccuracy', 'mistake', 'miss', 'blunder'].includes(l) ? i : -1))
     .filter((i) => i >= 0);
   if (!queue.length) { $('retry-box').hidden = false; $('retry-box').textContent = 'No mistakes to retry — clean game! 🎉'; return; }
-  state.retry = { queue, idx: 0, solved: 0 };
+  state.retry = { queue, idx: 0, solved: 0, gen: (state.retry?.gen || 0) + 1, gameGen: state.gameGen };
   showRetry();
 }
 function showRetry() {
   const { queue, idx } = state.retry;
   const ply = queue[idx];
-  goToPly(ply); // position before the mistake
+  goToPly(ply, true); // position before the mistake
   const m = state.game.moves[ply];
   $('retry-box').hidden = false;
   $('retry-box').innerHTML = `<b>🎯 Mistake ${idx + 1}/${queue.length}</b> — ${m.color === 'w' ? 'White' : 'Black'} played <b>${m.san}</b> (${LABELS[state.review.labels[ply]].text}).<br>Find a better move on the board. <button id="retry-skip">Skip</button> <button id="retry-quit">Quit</button>`;
   $('retry-skip').onclick = nextRetry;
-  $('retry-quit').onclick = () => { state.retry = null; $('retry-box').hidden = true; renderBoard(); };
+  $('retry-quit').onclick = () => { if (state.retry) state.retry.gen++; state.retry = null; $('retry-box').hidden = true; renderBoard(); };
 }
 function nextRetry() {
   state.retry.idx++;
@@ -622,10 +694,15 @@ function nextRetry() {
   } else showRetry();
 }
 async function checkRetryMove(from, to, promotion) {
-  const ply = state.retry.queue[state.retry.idx];
+  const retry = state.retry;
+  if (!retry || retry.gameGen !== state.gameGen) return;
+  const gen = retry.gen;
+  const ply = retry.queue[retry.idx];
+  if (state.ply !== ply) return; // board must show the puzzle position
   const fen = state.game.fens[ply];
   const chess = new Chess(fen);
-  const mv = chess.move({ from, to, promotion });
+  let mv;
+  try { mv = chess.move({ from, to, promotion }); } catch { return; }
   if (!mv) return;
   const best = state.review.positions[ply].best;
   const playedUci = from + to + (promotion || '');
@@ -633,9 +710,10 @@ async function checkRetryMove(from, to, promotion) {
   let verdict;
   if (playedUci === best) {
     verdict = `✅ <b>${mv.san}</b> — that's the engine's best move!`;
-    state.retry.solved++;
+    retry.solved++;
   } else {
     const res = await engine.search(chess.fen(), { depth: 14 });
+    if (state.retry !== retry || retry.gen !== gen || retry.gameGen !== state.gameGen) return;
     const line = res.lines[0] || { score: { cp: 0 } };
     const whiteCp = scoreToWhiteCp(line.score, chess.turn());
     const mover = state.game.moves[ply].color;
@@ -644,7 +722,7 @@ async function checkRetryMove(from, to, promotion) {
       ? winPercent(state.review.positions[ply].whiteCp)
       : 100 - winPercent(state.review.positions[ply].whiteCp);
     const loss = Math.max(0, winBest - winAfter);
-    if (loss <= 3) { verdict = `✅ <b>${mv.san}</b> — good move (best: ${uciToSan(fen, best)}).`; state.retry.solved++; }
+    if (loss <= 3) { verdict = `✅ <b>${mv.san}</b> — good move (best: ${uciToSan(fen, best)}).`; retry.solved++; }
     else if (loss <= 10) verdict = `🟡 <b>${mv.san}</b> — playable, but ${uciToSan(fen, best)} was better.`;
     else verdict = `❌ <b>${mv.san}</b> still loses ground. Best was <b>${uciToSan(fen, best)}</b>.`;
   }
@@ -735,10 +813,16 @@ async function analyzePosition() {
   }
   $('analysis-lines').innerHTML = '<p class="hint">Engine thinking…</p>';
   const multipv = +$('analysis-multipv').value;
-  const res = await engine.search(fen, {
-    depth: 16, multipv,
-    onInfo: (lines) => { if (token === analysisToken) renderAnalysisLines(fen, lines); },
-  });
+  let res;
+  try {
+    res = await engine.search(fen, {
+      depth: 16, multipv,
+      onInfo: (lines) => { if (token === analysisToken) renderAnalysisLines(fen, lines); },
+    });
+  } catch (err) {
+    if (token === analysisToken) $('analysis-lines').innerHTML = `<p class="error">Engine error: ${escapeHtml(err.message)}</p>`;
+    return;
+  }
   if (token !== analysisToken) return;
   renderAnalysisLines(fen, res.lines);
 }
@@ -762,7 +846,7 @@ function renderAnalysisLines(fen, lines) {
 // ---------- Play bot ----------
 function newBotGame() {
   const color = $('bot-color').value;
-  state.bot = { chess: new Chess(), color, level: $('bot-level').value, over: false };
+  state.bot = { chess: new Chess(), color, level: $('bot-level').value, over: false, gen: 0 };
   state.orientation = color;
   state.botEval = null;
   $('btn-review-bot').hidden = true;
@@ -773,15 +857,20 @@ function newBotGame() {
 async function botMove() {
   const bot = state.bot;
   if (!bot || bot.over) return;
+  const gen = bot.gen;
+  const fen = bot.chess.fen();
   $('bot-status').textContent = 'Bot is thinking…';
   const [kind, val] = bot.level.split(':');
   const opts = kind === 'skill' ? { skill: +val, movetime: 600 }
     : kind === 'elo' ? { elo: +val, movetime: 800 }
     : { depth: 18 };
-  const res = await engine.search(bot.chess.fen(), opts);
-  if (state.bot !== bot || bot.over) return;
+  let res;
+  try { res = await engine.search(fen, opts); } catch { return; }
+  if (state.bot !== bot || bot.over || bot.gen !== gen || bot.chess.fen() !== fen) return;
   if (res.bestmove) {
-    bot.chess.move({ from: res.bestmove.slice(0, 2), to: res.bestmove.slice(2, 4), promotion: res.bestmove[4] });
+    try {
+      bot.chess.move({ from: res.bestmove.slice(0, 2), to: res.bestmove.slice(2, 4), promotion: res.bestmove[4] });
+    } catch { return; }
   }
   const line = res.lines[0];
   if (line) {
@@ -885,13 +974,25 @@ $('analysis-multipv').onchange = analyzePosition;
 $('btn-new-bot').onclick = newBotGame;
 $('btn-takeback').onclick = () => {
   if (!state.bot) return;
-  state.bot.chess.undo(); state.bot.chess.undo();
-  state.bot.over = false;
-  $('bot-status').textContent = 'Your move.';
+  const bot = state.bot;
+  bot.gen++; // invalidate any in-flight bot search
+  engine.stop();
+  // Undo back to the user's turn: 1 ply while bot is thinking, else 2.
+  let undone = 0;
+  while (bot.chess.history().length && undone < 2) {
+    bot.chess.undo(); undone++;
+    if (bot.chess.turn() === bot.color && undone >= 1 && bot.chess.history().length % 2 === (bot.color === 'w' ? 0 : 1)) break;
+  }
+  bot.over = false;
+  $('btn-review-bot').hidden = true;
+  $('bot-status').textContent = bot.chess.turn() === bot.color ? 'Your move.' : 'Bot is thinking…';
   renderBoard();
+  if (bot.chess.turn() !== bot.color) botMove();
 };
 $('btn-resign').onclick = () => {
   if (!state.bot) return;
+  state.bot.gen++;
+  engine.stop();
   state.bot.over = true;
   $('bot-status').textContent = 'You resigned. Bot wins.';
   $('btn-review-bot').hidden = false;

@@ -24,11 +24,24 @@ const gzipCache = new Map();
 // ---- Import proxy: Chess.com / Lichess public APIs (no passwords) ----
 // Same-origin so COEP/CORS/UA quirks never break import in the browser.
 const importCache = new Map();
+const UPSTREAM_ORIGINS = new Set(['https://api.chess.com', 'https://lichess.org']);
 async function fetchJson(url, headers = {}) {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'ChessAnalyze/1.0 (+https://chess.rizeva.my.id)', ...headers },
-    signal: AbortSignal.timeout(20000),
-  });
+  const target = new URL(url);
+  if (!UPSTREAM_ORIGINS.has(target.origin)) throw new Error('upstream origin not allowed');
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch(target, {
+        headers: { 'User-Agent': 'ChessAnalyze/1.0 (+https://chess.rizeva.my.id)', ...headers },
+        signal: AbortSignal.timeout(20000),
+        redirect: 'follow',
+      });
+      break;
+    } catch (err) {
+      if (attempt >= 1) throw err; // one retry: upstream occasionally drops sockets
+    }
+  }
+  if (!UPSTREAM_ORIGINS.has(new URL(res.url).origin)) throw new Error('upstream redirect not allowed');
   if (!res.ok) throw new Error(`upstream ${res.status}`);
   return res;
 }
@@ -42,10 +55,13 @@ async function importGames(source, user) {
       `https://api.chess.com/pub/player/${encodeURIComponent(user.toLowerCase())}/games/archives`)).json();
     if (!arch.archives?.length) throw new Error('No game archives for that user.');
     for (const url of arch.archives.slice(-2).reverse()) {
-      const data = await (await fetchJson(url)).json();
-      games = games.concat((data.games || []).reverse());
+      try {
+        const data = await (await fetchJson(url)).json();
+        games = games.concat((data.games || []).reverse());
+      } catch { /* fall back to the previous month */ }
       if (games.length >= 15) break;
     }
+    if (!games.length) throw new Error('Chess.com archive fetch failed');
     games = games.slice(0, 20).map((g) => ({
       pgn: g.pgn,
       label: `${g.white.username} (${g.white.rating}) vs ${g.black.username} (${g.black.rating}) · ${g.time_class} · ${new Date(g.end_time * 1000).toISOString().slice(0, 10)}`,
@@ -66,13 +82,20 @@ async function importGames(source, user) {
   } else {
     throw new Error('unknown source');
   }
+  if (importCache.size >= 100) importCache.delete(importCache.keys().next().value);
   importCache.set(key, { at: Date.now(), games });
   return games;
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://localhost');
-  let pathname = decodeURIComponent(url.pathname);
+  let url, pathname;
+  try {
+    url = new URL(req.url, 'http://localhost');
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    return res.end('bad request');
+  }
   if (pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     return res.end('ok');
@@ -97,7 +120,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (pathname === '/') pathname = '/index.html';
   const filePath = path.normalize(path.join(ROOT, pathname));
-  if (!filePath.startsWith(ROOT)) {
+  if (filePath !== ROOT && !filePath.startsWith(ROOT + path.sep)) {
     res.writeHead(403); return res.end('forbidden');
   }
   fs.readFile(filePath, (err, data) => {

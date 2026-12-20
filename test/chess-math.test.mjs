@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { winPercent, scoreToWhiteCp, moveAccuracy, gameAccuracy, classify } from '../public/js/chess-math.js';
+import { winPercent, scoreToWhiteCp, moveAccuracy, gameAccuracy, classify, validateReviewCache } from '../public/js/chess-math.js';
 import { Chess } from '../public/vendor/chess.js';
 
 test('winPercent monotonic and bounded', () => {
@@ -57,4 +57,15 @@ test('PGN parsing via chess.js (Opera game fragment)', () => {
   assert.equal(hist.length, 33);
   assert.equal(hist[32].san, 'Rd8#');
   assert.ok(chess.isCheckmate());
+});
+
+test('validateReviewCache rejects identity/shape mismatch', () => {
+  const review = { positions: [{ whiteCp: 0 }, { whiteCp: 10 }], labels: ['best'], accuracy: { w: 90, b: 80 } };
+  const good = { v: 3, pgnHash: 'abc', depth: 15, review };
+  assert.equal(validateReviewCache(good, { pgnHash: 'abc', depth: 15, moves: 1 }), review);
+  assert.equal(validateReviewCache(good, { pgnHash: 'xyz', depth: 15, moves: 1 }), null);
+  assert.equal(validateReviewCache(good, { pgnHash: 'abc', depth: 14, moves: 1 }), null);
+  assert.equal(validateReviewCache(good, { pgnHash: 'abc', depth: 15, moves: 2 }), null);
+  assert.equal(validateReviewCache({ v: 2, pgnHash: 'abc', depth: 15, review }, { pgnHash: 'abc', depth: 15, moves: 1 }), null);
+  assert.equal(validateReviewCache(null, { pgnHash: 'abc', depth: 15, moves: 1 }), null);
 });

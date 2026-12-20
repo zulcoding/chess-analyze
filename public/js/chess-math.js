@@ -81,3 +81,16 @@ export function formatEval(whiteCp, mateWhite) {
   const v = whiteCp / 100;
   return (v > 0 ? '+' : '') + v.toFixed(1);
 }
+
+// Validate a cached review payload against the exact game it claims to describe.
+export function validateReviewCache(payload, { pgnHash, depth, moves }) {
+  if (!payload || payload.v !== 3) return null;
+  if (payload.pgnHash !== pgnHash || payload.depth !== depth) return null;
+  const r = payload.review;
+  if (!r || !Array.isArray(r.positions) || !Array.isArray(r.labels)) return null;
+  if (r.positions.length !== moves + 1 || r.labels.length !== moves) return null;
+  if (!r.accuracy || typeof r.accuracy !== 'object') return null;
+  if (!r.positions.every((p) => p && Number.isFinite(p.whiteCp))) return null;
+  if (!r.labels.every((l) => Object.prototype.hasOwnProperty.call(LABELS, l))) return null;
+  return r;
+}
