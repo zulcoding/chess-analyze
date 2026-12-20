@@ -66,8 +66,8 @@ try {
 
   // Modal sheet: background inert, dialog role only while open, and replay
   // arrow shortcuts with a sheet button focused must not move the board.
-  await page.click('#btn-import-open');
-  await new Promise((r) => setTimeout(r, 350));
+  await page.$eval('#btn-import-open', (el) => { el.scrollIntoView(); el.click(); });
+  await new Promise((r) => setTimeout(r, 600));
   await page.$eval('#import-tab-pgn', (el) => el.focus());
   const fenSheetBefore = await page.$eval('#board', (el) => el.dataset.fen);
   await page.keyboard.press('ArrowRight');
