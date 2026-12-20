@@ -58,6 +58,48 @@ try {
   }));
   if (!openState.open || openState.modal !== 'true' || openState.focused !== 'import-user')
     fail(`import popup open state ${JSON.stringify(openState)}`);
+  // Keyboard clipping regression: with an overlay keyboard the visual
+  // viewport shrinks (844 -> 500) while the layout viewport does not.
+  // Simulate exactly the custom properties syncImportViewport() sets and
+  // require username + Fetch + Review fully inside the visible 500px and
+  // actually hit-testable (not covered), then the same under a real
+  // layout-viewport resize to 390x500 (resizes-content keyboards).
+  const kbVisible = (limit) => page.evaluate((lim) => {
+    const out = {};
+    for (const id of ['import-user', 'btn-fetch-games', 'btn-review']) {
+      const el = document.getElementById(id), b = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      out[id] = { top: b.top, bottom: b.bottom, hit: hit === el || el.contains(hit) };
+      out[id].ok = b.top >= 0 && b.bottom <= lim && b.left >= 0 && b.right <= innerWidth && out[id].hit;
+    }
+    return out;
+  }, limit);
+  await page.evaluate(() => {
+    const root = document.documentElement.style;
+    root.setProperty('--import-vv-height', '500px');
+    root.setProperty('--import-kb-inset', '344px');
+    document.body.classList.add('import-keyboard');
+    document.getElementById('import-user').focus();
+  });
+  await new Promise((r) => setTimeout(r, 350));
+  const overlayKb = await kbVisible(500);
+  if (!Object.values(overlayKb).every((v) => v.ok))
+    fail(`overlay-keyboard sheet clipping ${JSON.stringify(overlayKb)}`);
+  await page.evaluate(() => {
+    const root = document.documentElement.style;
+    root.removeProperty('--import-vv-height');
+    root.removeProperty('--import-kb-inset');
+    document.body.classList.remove('import-keyboard');
+  });
+  await page.setViewport({ width: 390, height: 500 });
+  await new Promise((r) => setTimeout(r, 350));
+  await page.focus('#import-user');
+  await new Promise((r) => setTimeout(r, 350));
+  const resizedKb = await kbVisible(500);
+  if (!Object.values(resizedKb).every((v) => v.ok))
+    fail(`resized-keyboard sheet clipping ${JSON.stringify(resizedKb)}`);
+  await page.setViewport({ width: 390, height: 844 });
+  await new Promise((r) => setTimeout(r, 350));
   await page.keyboard.press('Escape');
   await new Promise((r) => setTimeout(r, 350));
   if (await page.evaluate(() => document.body.classList.contains('import-open')))

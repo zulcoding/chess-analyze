@@ -127,3 +127,18 @@ test('mobile import popup bottom-sheet, desktop inline', () => {
   assert.match(app, /e\.key === 'Escape'/);
   assert.match(app, /importMq\.addEventListener/);
 });
+
+test('import sheet is keyboard-safe (visual viewport, sticky actions)', () => {
+  // Android Chrome: layout viewport resizes with the keyboard.
+  assert.ok(html.includes('interactive-widget=resizes-content'));
+  // Overlay keyboards: sheet lifts by the visual-viewport inset and caps
+  // its height to the visual viewport, scrolling internally.
+  assert.match(app, /window\.visualViewport\?\.addEventListener\('resize', syncImportViewport\)/);
+  assert.match(app, /--import-kb-inset/);
+  assert.match(app, /scrollIntoView\(\{ block: 'nearest' \}\)/);
+  assert.match(css, /bottom:var\(--import-kb-inset,0px\)/);
+  assert.match(css, /max-height:min\(88dvh,calc\(var\(--import-vv-height,100dvh\) - 8px\)\)/);
+  assert.match(css, /\.import-actions\{position:sticky/);
+  assert.match(css, /body\.import-keyboard \.import-card \.sheet-grab\{display:none\}/);
+  assert.ok(html.includes('class="row import-actions"'));
+});

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Chess Analyze — free Stockfish game review in your browser</title>
 <meta name="description" content="Import PGN, Chess.com or Lichess games and get a full Stockfish 19 WASM game review: accuracy, brilliant/mistake/blunder labels, eval graph, analysis board and play vs bot. Runs 100% in your browser.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
@@ -64,7 +64,7 @@
             <option value="chesscom">Chess.com</option>
             <option value="lichess">Lichess</option>
           </select>
-          <div class="row">
+          <div class="row import-user-row">
             <input id="import-user" placeholder="Username" autocomplete="off" autocapitalize="none" spellcheck="false">
             <button id="btn-fetch-games" class="primary">Fetch games</button>
           </div>
@@ -87,7 +87,7 @@
             <option value="18">Very deep (18)</option>
           </select>
         </div>
-        <div class="row">
+        <div class="row import-actions">
           <button id="btn-review" class="primary big">▶ Review game</button>
           <button id="btn-cancel" hidden>Cancel</button>
         </div>
