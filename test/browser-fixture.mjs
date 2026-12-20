@@ -27,6 +27,25 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle0', timeout: 30000 });
 
+  // Mobile import popup: closed by default, opens as bottom sheet, Escape closes.
+  const closedTransform = await page.$eval('#import-card', (el) => getComputedStyle(el).visibility);
+  if (closedTransform !== 'hidden') fail(`import popup not closed by default (${closedTransform})`);
+  await page.click('#btn-import-open');
+  await new Promise((r) => setTimeout(r, 350));
+  const openState = await page.evaluate(() => ({
+    open: document.body.classList.contains('import-open'),
+    modal: document.getElementById('import-card').getAttribute('aria-modal'),
+    focused: document.activeElement.id,
+  }));
+  if (!openState.open || openState.modal !== 'true' || openState.focused !== 'import-user')
+    fail(`import popup open state ${JSON.stringify(openState)}`);
+  await page.keyboard.press('Escape');
+  await new Promise((r) => setTimeout(r, 350));
+  if (await page.evaluate(() => document.body.classList.contains('import-open')))
+    fail('Escape did not close import popup');
+  await page.click('#btn-import-open');
+  await new Promise((r) => setTimeout(r, 350));
+
   // Source chip click mirrors into the hidden select fetchGames() reads.
   await page.click('.source-chip[data-source="lichess"]');
   const source = await page.$eval('#import-source', (el) => el.value);
@@ -44,6 +63,49 @@ try {
   if (!pgn.includes('Opera')) fail('sample PGN not loaded');
   const depth = await page.$eval('#review-depth', (el) => el.value);
   if (depth !== '15') fail(`default depth ${depth} !== 15`);
+
+  // Modal sheet: background inert, dialog role only while open, and replay
+  // arrow shortcuts with a sheet button focused must not move the board.
+  await page.$eval('#btn-import-open', (el) => { el.scrollIntoView(); el.click(); });
+  await new Promise((r) => setTimeout(r, 600));
+  await page.$eval('#import-tab-pgn', (el) => el.focus());
+  const fenSheetBefore = await page.$eval('#board', (el) => el.dataset.fen);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowLeft');
+  await new Promise((r) => setTimeout(r, 300));
+  const sheetState = await page.evaluate(() => ({
+    fen: document.getElementById('board').dataset.fen,
+    role: document.getElementById('import-card').getAttribute('role'),
+    boardInert: document.querySelector('.board-col').inert,
+    headerInert: document.querySelector('header').inert,
+  }));
+  if (sheetState.fen !== fenSheetBefore) fail(`arrow keys moved board behind modal sheet: ${fenSheetBefore} -> ${sheetState.fen}`);
+  if (sheetState.role !== 'dialog' || !sheetState.boardInert || !sheetState.headerInert)
+    fail(`modal sheet state ${JSON.stringify(sheetState)}`);
+  // Focus trap recovery: focus forced outside the card, Tab pulls it back in.
+  await page.evaluate(() => { document.querySelector('.board-col').inert = false; document.getElementById('btn-next').focus(); });
+  await page.keyboard.press('Tab');
+  await new Promise((r) => setTimeout(r, 200));
+  const recovered = await page.evaluate(() => document.getElementById('import-card').contains(document.activeElement));
+  if (!recovered) fail('focus trap did not recover focus into sheet');
+  // Resize to desktop while open: sheet closes, dialog semantics removed,
+  // inert cleared, card visible inline, focus not lost to body.
+  await page.setViewport({ width: 1280, height: 900 });
+  await new Promise((r) => setTimeout(r, 400));
+  const deskState = await page.evaluate(() => ({
+    open: document.body.classList.contains('import-open'),
+    role: document.getElementById('import-card').getAttribute('role'),
+    modal: document.getElementById('import-card').getAttribute('aria-modal'),
+    boardInert: document.querySelector('.board-col').inert,
+    cardVisible: getComputedStyle(document.getElementById('import-card')).visibility,
+    focused: document.activeElement.id,
+  }));
+  if (deskState.open || deskState.role !== null || deskState.modal !== null || deskState.boardInert
+      || deskState.cardVisible !== 'visible' || deskState.focused !== 'import-card')
+    fail(`desktop resize state ${JSON.stringify(deskState)}`);
+  await page.setViewport({ width: 390, height: 844 });
+  await new Promise((r) => setTimeout(r, 300));
 
   // Main tabs switch panels (Review/Analysis/Play wiring).
   for (const tab of ['analysis', 'play', 'review']) {
