@@ -225,3 +225,24 @@ test('validateBuild actually reads files (P3: not accessSync-only)', () => {
     assert.ok(validateBuild(dir).some((m) => m.includes('index.html')));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('validateBuild reports full index.html read failure (injected error)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-build-'));
+  const orig = fs.readFileSync;
+  try {
+    for (const rel of ['index.html', 'vendor/chess.js', 'engine/stockfish-19-lite.js',
+      'engine/stockfish-19-lite.wasm', 'engine/stockfish-19-lite-single.js',
+      'engine/stockfish-19-lite-single.wasm']) {
+      fs.mkdirSync(path.join(dir, path.dirname(rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), 'x');
+    }
+    // First-byte check passes (openSync/readSync), full read fails: partial-read
+    // failure must be reported, not swallowed.
+    fs.readFileSync = (...args) => {
+      if (String(args[0]).endsWith('index.html')) throw new Error('injected EIO');
+      return orig(...args);
+    };
+    assert.ok(validateBuild(dir).some((m) => m.includes('index.html')),
+      'full index read failure must be reported');
+  } finally { fs.readFileSync = orig; fs.rmSync(dir, { recursive: true, force: true }); }
+});

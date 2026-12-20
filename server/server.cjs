@@ -46,7 +46,8 @@ function validateBuild(root = ROOT) {
   };
   for (const rel of REQUIRED_BUILD_FILES) check(rel);
   let html = '';
-  try { html = fs.readFileSync(path.join(root, 'index.html'), 'utf8'); } catch { /* already reported */ }
+  try { html = fs.readFileSync(path.join(root, 'index.html'), 'utf8'); }
+  catch { if (!missing.some((m) => m.startsWith('index.html'))) missing.push('index.html (unreadable)'); }
   for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
     const ref = m[1].split(/[?#]/)[0];
     if (!ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref)) continue; // data:, http:, anchors

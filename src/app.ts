@@ -126,7 +126,10 @@ function renderBoard() {
     check: chess.inCheck() ? turn : false,
     lastMove: lastMove ? [lastMove.from, lastMove.to] : undefined,
     coordinates: true,
-    viewOnly: !canMove,
+    // Bind input once: chessground only binds handlers when created
+    // non-viewOnly, and ground.set() never rebinds. Readonly is gated
+    // by movable.color/dests below + tryUserMove's interactive() guard.
+    viewOnly: false,
     highlight: { lastMove: true, check: true },
     animation: { enabled: true, duration: 180 },
     movable: {
@@ -136,11 +139,12 @@ function renderBoard() {
       showDests: true,
       events: { after: (orig, dest) => { tryUserMove(orig, dest); } },
     },
-    draggable: { enabled: true, showGhost: true },
-    selectable: { enabled: true },
+    draggable: { enabled: canMove, showGhost: true },
+    selectable: { enabled: canMove },
     premovable: { enabled: false },
     drawable: { enabled: false, visible: true, brushes: BOARD_BRUSHES, autoShapes: boardShapes(chess, lastMove) },
   };
+  boardEl.dataset.fen = chess.fen();
   if (!ground) ground = Chessground(boardEl, config);
   else ground.set(config);
   renderEval();
@@ -209,6 +213,7 @@ function askPromotion(color) {
   });
 }
 async function tryUserMove(from, to) {
+  if (!interactive()) { renderBoard(); return; }
   const chess = currentChess();
   const cand = chess.moves({ square: from, verbose: true }).filter((m) => m.to === to);
   if (!cand.length) { renderBoard(); return; }
