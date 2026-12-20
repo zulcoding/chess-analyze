@@ -1,6 +1,7 @@
 import { Chess } from '/vendor/chess.js';
 import { Engine } from '/js/engine.js?v=7';
 import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=7';
+import { canUseReplayControls, canCollapseMovesSheet, createReplayAutoplay } from '/js/replay-guards.js?v=9';
 
 const $ = (id) => document.getElementById(id);
 const PIECES = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
@@ -513,7 +514,7 @@ function renderMoveList() {
   });
   if (state.game.moves.length % 2 === 1) html += '<div></div>';
   el.innerHTML = html;
-  el.querySelectorAll('.move-btn').forEach((b) => { b.onclick = () => { stopPlay(); goToPly(+b.dataset.ply); }; });
+  el.querySelectorAll('.move-btn').forEach((b) => { b.onclick = () => replayStep(() => goToPly(+b.dataset.ply)); });
   const cur = el.querySelector('.current');
   if (cur) el.scrollTop = Math.max(0, cur.offsetTop - el.clientHeight / 2);
 }
@@ -567,11 +568,18 @@ function drawGraph() {
 }
 $('eval-graph').addEventListener('click', (e) => {
   if (!state.review) return;
-  stopPlay();
   const rect = e.currentTarget.getBoundingClientRect();
   const frac = (e.clientX - rect.left) / rect.width;
-  goToPly(Math.round(frac * state.game.moves.length));
+  replayStep(() => goToPly(Math.round(frac * state.game.moves.length)));
 });
+// Replay navigation belongs to the Review tab only: the thumb row and eval
+// graph stay visible in Analysis/Play, where stepping the review game would
+// clear the active board's selection and disturb the position.
+function replayStep(step) {
+  stopPlay();
+  if (!canUseReplayControls(state.tab)) return;
+  step();
+}
 function goToPly(ply, internal = false) {
   if (!state.game) return;
   if (state.retry && !internal) return; // puzzle position is locked during retry
@@ -586,6 +594,8 @@ function goToPly(ply, internal = false) {
 // ---------- Retry mistakes ----------
 function startRetry() {
   if (!state.review) return;
+  stopPlay(); // the retry puzzle owns the board from here on
+  setSheetExpanded(true); // retry instructions/Skip/Quit must be visible
   const queue = state.review.labels
     .map((l, i) => (['inaccuracy', 'mistake', 'miss', 'blunder'].includes(l) ? i : -1))
     .filter((i) => i >= 0);
@@ -594,6 +604,7 @@ function startRetry() {
   showRetry();
 }
 function showRetry() {
+  setSheetExpanded(true); // keep retry UI visible/accessible while it owns the board
   const { queue, idx } = state.retry;
   const ply = queue[idx];
   goToPly(ply, true); // position before the mistake
@@ -858,6 +869,7 @@ document.querySelectorAll('.tab').forEach((t) => {
     document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + t.dataset.tab));
     state.tab = t.dataset.tab;
     stopPlay();
+    syncReplayControls();
     state.selected = null; state.legalTargets = [];
     if (state.tab === 'analysis' && state.game && !state.analysisHistory.length) {
       state.analysis.load(state.game.fens[state.ply]);
@@ -867,9 +879,22 @@ document.querySelectorAll('.tab').forEach((t) => {
   };
 });
 // ---------- Gambit UI: autoplay, sheet, chips, import tabs ----------
-let playTimer = null;
+// Autoplay is Review-only. The controller re-checks canRun() on every tick,
+// so even a timer that somehow outlives a tab switch stops itself instead
+// of advancing the review game over the Analysis/Play board.
+const autoplay = createReplayAutoplay({
+  canRun: () => canUseReplayControls(state.tab) && !!state.game && !state.retry
+    && state.ply < state.game.moves.length,
+  advance: () => goToPly(state.ply + 1),
+  onStateChange: (playing) => {
+    $('btn-play').classList.toggle('playing', playing);
+    $('btn-play').setAttribute('aria-pressed', String(playing));
+    $('play-ic').textContent = playing ? '❚❚' : '▶';
+    $('play-lbl').textContent = playing ? 'Pause' : 'Play';
+  },
+});
 function stopPlay() {
-  if (playTimer) { clearInterval(playTimer); playTimer = null; }
+  autoplay.stop();
   const btn = $('btn-play');
   if (btn) {
     btn.classList.remove('playing');
@@ -879,22 +904,29 @@ function stopPlay() {
   }
 }
 function togglePlay() {
-  if (playTimer) { stopPlay(); return; }
+  if (!canUseReplayControls(state.tab)) { stopPlay(); return; }
+  if (autoplay.isRunning()) { stopPlay(); return; }
   if (!state.game || state.retry) return;
   if (state.ply >= state.game.moves.length) goToPly(0);
-  $('btn-play').classList.add('playing');
-  $('btn-play').setAttribute('aria-pressed', 'true');
-  $('play-ic').textContent = '❚❚';
-  $('play-lbl').textContent = 'Pause';
-  playTimer = setInterval(() => {
-    if (!state.game || state.retry || state.ply >= state.game.moves.length) { stopPlay(); return; }
-    goToPly(state.ply + 1);
-    if (state.ply >= state.game.moves.length) stopPlay();
-  }, 900);
+  autoplay.toggle();
+}
+// First/Prev/Play/Next/End step the review game, so they are disabled
+// outside the Review tab (Flip stays available: it only reorients the board).
+const REPLAY_CONTROL_IDS = ['btn-start', 'btn-prev', 'btn-play', 'btn-next', 'btn-end'];
+function syncReplayControls() {
+  const enabled = canUseReplayControls(state.tab);
+  for (const id of REPLAY_CONTROL_IDS) {
+    $(id).disabled = !enabled;
+    $(id).setAttribute('aria-disabled', String(!enabled));
+  }
 }
 function setSheetExpanded(expanded) {
+  // While a retry puzzle owns the board, collapsing would hide its
+  // instructions and Skip/Quit buttons — keep the sheet open.
+  if (!expanded && !canCollapseMovesSheet(!!state.retry)) expanded = true;
   $('moves-sheet').classList.toggle('collapsed', !expanded);
   $('sheet-toggle').setAttribute('aria-expanded', String(expanded));
+  return expanded;
 }
 $('sheet-toggle').onclick = () =>
   setSheetExpanded($('moves-sheet').classList.contains('collapsed'));
@@ -926,18 +958,18 @@ function setImportTab(pgn) {
 $('import-tab-user').onclick = () => setImportTab(false);
 $('import-tab-pgn').onclick = () => setImportTab(true);
 
-$('btn-start').onclick = () => { stopPlay(); goToPly(0); };
-$('btn-prev').onclick = () => { stopPlay(); goToPly(state.ply - 1); };
+$('btn-start').onclick = () => replayStep(() => goToPly(0));
+$('btn-prev').onclick = () => replayStep(() => goToPly(state.ply - 1));
 $('btn-play').onclick = togglePlay;
-$('btn-next').onclick = () => { stopPlay(); goToPly(state.ply + 1); };
-$('btn-end').onclick = () => { stopPlay(); if (state.game) goToPly(state.game.moves.length); };
+$('btn-next').onclick = () => replayStep(() => goToPly(state.ply + 1));
+$('btn-end').onclick = () => replayStep(() => { if (state.game) goToPly(state.game.moves.length); });
 $('btn-flip').onclick = () => { state.orientation = state.orientation === 'w' ? 'b' : 'w'; renderBoard(); };
 $('chk-arrow').onchange = renderBoard;
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input,textarea,select')) return;
-  if (state.tab !== 'review') return;
-  if (e.key === 'ArrowLeft') { stopPlay(); goToPly(state.ply - 1); }
-  if (e.key === 'ArrowRight') { stopPlay(); goToPly(state.ply + 1); }
+  if (!canUseReplayControls(state.tab)) return;
+  if (e.key === 'ArrowLeft') replayStep(() => goToPly(state.ply - 1));
+  if (e.key === 'ArrowRight') replayStep(() => goToPly(state.ply + 1));
 });
 $('btn-sample').onclick = () => { $('pgn-input').value = SAMPLE_PGN; loadPgn(SAMPLE_PGN); };
 $('pgn-file').onchange = async (e) => {
@@ -1016,6 +1048,7 @@ $('btn-review-bot').onclick = () => {
 };
 
 // Init with sample game loaded (not reviewed yet)
+syncReplayControls();
 loadPgn(SAMPLE_PGN);
 goToPly(0);
 engine.ready.then(() => renderBoard(), () => renderBoard());

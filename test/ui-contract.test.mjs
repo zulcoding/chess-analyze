@@ -39,6 +39,18 @@ test('Gambit thumb row: First/Prev/Play/Next/Flip, Next highlighted', () => {
   assert.match(app, /function stopPlay\(\)/);
 });
 
+test('replay controls restricted to Review; sheet stays open during retry', () => {
+  // Runtime behavior is covered in replay-guards.test.mjs; here we pin the
+  // wiring so the guards cannot be silently unwired from the UI.
+  assert.match(app, /from '\/js\/replay-guards\.js/);
+  assert.match(app, /createReplayAutoplay\(\{/);
+  assert.match(app, /canRun: \(\) => canUseReplayControls\(state\.tab\)/);
+  assert.match(app, /function syncReplayControls\(\)/);
+  assert.match(app, /REPLAY_CONTROL_IDS = \['btn-start', 'btn-prev', 'btn-play', 'btn-next', 'btn-end'\]/);
+  assert.match(app, /if \(!expanded && !canCollapseMovesSheet\(!!state\.retry\)\) expanded = true;/);
+  assert.match(css, /\.board-controls \.thumb\.next:disabled\{/);
+});
+
 test('import sheet: source chips, username/PGN tabs, depth, big Review', () => {
   assert.match(html, /class="source-chip active" data-source="chesscom"/);
   assert.match(html, /class="source-chip" data-source="lichess"/);
