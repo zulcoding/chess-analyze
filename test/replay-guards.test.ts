@@ -1,10 +1,10 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert';
 import {
   canUseReplayControls,
   canCollapseMovesSheet,
   createReplayAutoplay,
-} from '../public/js/replay-guards.js';
+} from '../src/replay-guards';
 
 // Runtime regression for Dot R1 P2/P3 on PR #2: the autoplay controller
 // app.js actually uses, driven with fake timers. advance() mirrors

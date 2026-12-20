@@ -1,0 +1,20 @@
+{
+  "name": "chess-analyze",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "serve": "node server/server.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "puppeteer-core": "^26.3.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

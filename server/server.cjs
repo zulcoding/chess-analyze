@@ -6,7 +6,53 @@ const path = require('path');
 const zlib = require('zlib');
 
 const PORT = process.env.CHESS_PORT || 8145;
-const ROOT = path.join(__dirname, '..', 'public');
+const DIST = path.join(__dirname, '..', 'dist');
+// No public/ fallback: public/ holds only engine/vendor assets, so serving
+// it looks "ready" (/healthz ok) while / 404s. A complete build is required
+// before startup; CHESS_ROOT may point at another complete build directory.
+const ROOT = process.env.CHESS_ROOT ? path.resolve(process.env.CHESS_ROOT) : DIST;
+const REQUIRED_BUILD_FILES = [
+  'index.html',
+  'vendor/chess.js',
+  'engine/stockfish-19-lite.js',
+  'engine/stockfish-19-lite.wasm',
+  'engine/stockfish-19-lite-single.js',
+  'engine/stockfish-19-lite-single.wasm',
+];
+
+// Returns the list of unusable build files under root (empty = ready).
+// Beyond the required runtime files, every local asset referenced by
+// index.html must exist, so a partial/stale dist also fails startup.
+// Size alone is not enough: a directory has nonzero size yet serves 404,
+// so every asset must be a regular, readable, non-empty file.
+function validateBuild(root = ROOT) {
+  const missing = [];
+  const checked = new Set();
+  const check = (rel) => {
+    if (checked.has(rel)) return;
+    checked.add(rel);
+    const abs = path.join(root, rel);
+    let stat;
+    try { stat = fs.statSync(abs); } catch { missing.push(rel); return; }
+    if (!stat.isFile()) { missing.push(rel + ' (not a regular file)'); return; }
+    if (stat.size === 0) { missing.push(rel + ' (empty)'); return; }
+    try { fs.accessSync(abs, fs.constants.R_OK); }
+    catch { missing.push(rel + ' (unreadable)'); }
+  };
+  for (const rel of REQUIRED_BUILD_FILES) check(rel);
+  let html = '';
+  try { html = fs.readFileSync(path.join(root, 'index.html'), 'utf8'); } catch { /* already reported */ }
+  for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+    const ref = m[1].split(/[?#]/)[0];
+    if (!ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref)) continue; // data:, http:, anchors
+    let rel;
+    try { rel = decodeURIComponent(ref.replace(/^\.?\//, '')); } catch { continue; }
+    const abs = path.normalize(path.join(root, rel));
+    if (abs !== root && !abs.startsWith(root + path.sep)) { missing.push(rel + ' (outside build root)'); continue; }
+    check(rel);
+  }
+  return missing;
+}
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -159,6 +205,14 @@ const server = http.createServer(async (req, res) => {
   });
 });
 if (require.main === module) {
+  const missing = validateBuild();
+  if (missing.length) {
+    console.error(
+      `chess-analyze: refusing to start: incomplete build in ${ROOT}\n` +
+      `missing: ${missing.join(', ')}\n` +
+      'Run `npm run build` first (or point CHESS_ROOT at a complete build).');
+    process.exit(1);
+  }
   server.listen(PORT, '127.0.0.1', () => console.log(`chess-analyze listening on 127.0.0.1:${PORT}`));
 }
-module.exports = { fetchJson, importGames, server };
+module.exports = { fetchJson, importGames, server, validateBuild, ROOT };

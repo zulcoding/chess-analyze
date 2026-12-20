@@ -1,0 +1,63 @@
+// Browser fixture (P3 residual): real tab/chip click wiring against the
+// built app served by server/server.cjs. Needs a Chrome/Chromium binary:
+// CHROME_PATH env, else common locations. Exits 2 with a clear message when
+// no browser is available (CI provides one via setup-chrome).
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import puppeteer from 'puppeteer-core';
+
+const candidates = [process.env.CHROME_PATH, '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome', process.env.HOME + '/.cache/ms-playwright/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell'].filter(Boolean);
+const exe = candidates.find((c) => existsSync(c));
+if (!exe) { console.error('browser-fixture: no Chrome/Chromium found (set CHROME_PATH)'); process.exit(2); }
+
+const PORT = 18146;
+const server = spawn('node', ['server/server.cjs'], { env: { ...process.env, CHESS_PORT: String(PORT) } });
+const fail = (msg) => { console.error('browser-fixture FAIL:', msg); server.kill(); process.exit(1); };
+try {
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(`http://127.0.0.1:${PORT}/healthz`)).ok) break; } catch {}
+    if (i > 50) fail('server did not start');
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const browser = await puppeteer.launch({ executablePath: exe, args: ['--no-sandbox'] });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 390, height: 844 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle0', timeout: 30000 });
+
+  // Source chip click mirrors into the hidden select fetchGames() reads.
+  await page.click('.source-chip[data-source="lichess"]');
+  const source = await page.$eval('#import-source', (el) => el.value);
+  if (source !== 'lichess') fail(`source chip did not mirror select (got ${source})`);
+  await page.click('.source-chip[data-source="chesscom"]');
+
+  // Import tab click shows the PGN panel.
+  await page.click('#import-tab-pgn');
+  const pgnVisible = await page.$eval('#import-pgn-panel', (el) => !el.hidden);
+  if (!pgnVisible) fail('PGN tab did not show panel');
+
+  // Sample game loads PGN; depth select default is 15.
+  await page.click('#btn-sample');
+  const pgn = await page.$eval('#pgn-input', (el) => el.value);
+  if (!pgn.includes('Opera')) fail('sample PGN not loaded');
+  const depth = await page.$eval('#review-depth', (el) => el.value);
+  if (depth !== '15') fail(`default depth ${depth} !== 15`);
+
+  // Main tabs switch panels (Review/Analysis/Play wiring).
+  for (const tab of ['analysis', 'play', 'review']) {
+    await page.$eval(`.tab[data-tab="${tab}"]`, (el) => el.click());
+    const active = await page.$eval(`#tab-${tab}`, (el) => el.classList.contains('active')); // pane activates
+    if (!active) fail(`tab ${tab} did not activate`);
+  }
+  // Strength chip mirrors bot-level select.
+  await page.$eval('.tab[data-tab="play"]', (el) => el.click());
+  await page.click('.strength-chip[data-level="elo:2000"]');
+  const level = await page.$eval('#bot-level', (el) => el.value);
+  if (level !== 'elo:2000') fail(`strength chip did not mirror select (got ${level})`);
+
+  if (errors.length) fail('page errors: ' + errors.join('; '));
+  await browser.close();
+  console.log('browser-fixture: tab/chip wiring OK (source, PGN tab, sample, depth 15, main tabs, strength chip)');
+} finally { server.kill(); }

@@ -26,18 +26,36 @@ export function moveAccuracy(winBefore, winAfter) {
   return Math.max(0, Math.min(100, acc));
 }
 
-// Volatility-weighted mean blended with harmonic mean (Lichess-style, simplified windows).
+// Lichess-style game accuracy: per-move accuracy (win% curve above) combined
+// as the mean of (a) a volatility-weighted mean, where each move is weighted
+// by the standard deviation of White win% in a sliding window around it
+// (window = clamp(ceil(plies/10), 2, 8), min weight 0.5 so quiet stretches
+// still count), and (b) the harmonic mean. Phase 1 used an unweighted
+// mean+harmonic blend, which read generous (+5.2/+2.3 vs a depth-15
+// reference on the k1r4 golden game); volatility weighting pulls accuracy
+// down in sharp positions where the mistakes actually happen.
+// winPercentsWhite: White win% per position (length = moves+1), may be null.
 export function gameAccuracy(winPercentsWhite, moves) {
-  // moves: [{color:'w'|'b', winBefore, winAfter}] win from mover perspective
+  const series = Array.isArray(winPercentsWhite) && winPercentsWhite.length === moves.length + 1
+    ? winPercentsWhite : null;
+  const win = Math.max(2, Math.min(8, Math.ceil(moves.length / 10) || 2));
+  const weightAt = (i) => {
+    if (!series) return 1;
+    const lo = Math.max(0, i - win + 1), hi = Math.min(series.length - 1, i + 1);
+    const slice = series.slice(lo, hi + 1);
+    const mean = slice.reduce((a, b) => a + b, 0) / slice.length;
+    const sd = Math.sqrt(slice.reduce((a, b) => a + (b - mean) ** 2, 0) / slice.length);
+    return Math.max(0.5, Math.min(12, sd));
+  };
   const byColor = { w: [], b: [] };
-  for (const m of moves) byColor[m.color].push(moveAccuracy(m.winBefore, m.winAfter));
+  moves.forEach((m, i) => byColor[m.color].push({ acc: moveAccuracy(m.winBefore, m.winAfter), w: weightAt(i) }));
   const result = {};
   for (const color of ['w', 'b']) {
-    const accs = byColor[color];
-    if (!accs.length) { result[color] = null; continue; }
-    const harmonic = accs.length / accs.reduce((s, a) => s + 1 / Math.max(1, a), 0);
-    const mean = accs.reduce((s, a) => s + a, 0) / accs.length;
-    result[color] = Math.round(((harmonic + mean) / 2) * 10) / 10;
+    const entries = byColor[color];
+    if (!entries.length) { result[color] = null; continue; }
+    const weighted = entries.reduce((s, e) => s + e.acc * e.w, 0) / entries.reduce((s, e) => s + e.w, 0);
+    const harmonic = entries.length / entries.reduce((s, e) => s + 1 / Math.max(1, e.acc), 0);
+    result[color] = Math.round(((weighted + harmonic) / 2) * 10) / 10;
   }
   return result;
 }
@@ -65,11 +83,11 @@ export function classify(ctx) {
   if (loss <= 2 && sacrifice >= 2 && winAfter >= 45 && !mateBefore) return 'brilliant';
   if (loss <= 2 && gapToSecond >= 12 && winBefore < 97) return 'great';
   if (isBest) return 'best';
-  if (loss <= 2) return 'excellent';
-  if (loss <= 5) return 'good';
+  if (loss <= 1) return 'excellent';
+  if (loss <= 4) return 'good';
   // Missed a forced mate or a clearly winning continuation
   if ((mateBefore && !mateAfter) || (winBefore >= 88 && loss >= 14)) return 'miss';
-  if (loss <= 9) return 'inaccuracy';
+  if (loss <= 8) return 'inaccuracy';
   if (loss <= 18) return 'mistake';
   return 'blunder';
 }
@@ -84,7 +102,7 @@ export function formatEval(whiteCp, mateWhite) {
 
 // Validate a cached review payload against the exact game it claims to describe.
 export function validateReviewCache(payload, { pgnHash, depth, moves }) {
-  if (!payload || payload.v !== 3) return null;
+  if (!payload || payload.v !== 4) return null;
   if (payload.pgnHash !== pgnHash || payload.depth !== depth) return null;
   const r = payload.review;
   if (!r || !Array.isArray(r.positions) || !Array.isArray(r.labels)) return null;

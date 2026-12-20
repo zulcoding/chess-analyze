@@ -25,7 +25,7 @@ export function createReplayAutoplay({
   intervalMs = 900,
   setIntervalFn = (fn, ms) => setInterval(fn, ms),
   clearIntervalFn = (id) => clearInterval(id),
-}) {
+}: any) {
   let timer = null;
 
   function stop() {

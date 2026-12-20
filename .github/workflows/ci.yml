@@ -11,19 +11,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Unit tests
-        run: node --test test/*.test.mjs
-      - name: Syntax check
-        run: |
-          node --check server/server.cjs
-          node --check public/js/app.js
-          node --check public/js/engine.js
-          node --check public/js/chess-math.js
-          node --check public/js/replay-guards.js
-      - name: Server smoke test
+          cache: npm
+      - run: npm ci
+      - name: Build (tsc + vite)
+        run: npm run build
+      - name: Unit tests (vitest)
+        run: npm test
+      - name: Server smoke test (dist + COOP/COEP)
         run: |
           CHESS_PORT=8145 node server/server.cjs &
           sleep 1
           curl -sf http://127.0.0.1:8145/healthz
           curl -sfI http://127.0.0.1:8145/ | grep -qi "cross-origin-embedder-policy: require-corp"
+          curl -sf http://127.0.0.1:8145/engine/stockfish-19-lite-single.wasm -o /dev/null
           curl -sf "http://127.0.0.1:8145/api/games?source=bad&user=x" -o /dev/null && exit 1 || true
+      - uses: browser-actions/setup-chrome@v1
+        id: chrome
+      - name: Browser fixture (tab/chip wiring)
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: node test/browser-fixture.mjs
