@@ -20,15 +20,24 @@ const REQUIRED_BUILD_FILES = [
   'engine/stockfish-19-lite-single.wasm',
 ];
 
-// Returns the list of missing/empty build files under root (empty = ready).
+// Returns the list of unusable build files under root (empty = ready).
 // Beyond the required runtime files, every local asset referenced by
 // index.html must exist, so a partial/stale dist also fails startup.
+// Size alone is not enough: a directory has nonzero size yet serves 404,
+// so every asset must be a regular, readable, non-empty file.
 function validateBuild(root = ROOT) {
   const missing = [];
+  const checked = new Set();
   const check = (rel) => {
-    try {
-      if (fs.statSync(path.join(root, rel)).size === 0) missing.push(rel + ' (empty)');
-    } catch { missing.push(rel); }
+    if (checked.has(rel)) return;
+    checked.add(rel);
+    const abs = path.join(root, rel);
+    let stat;
+    try { stat = fs.statSync(abs); } catch { missing.push(rel); return; }
+    if (!stat.isFile()) { missing.push(rel + ' (not a regular file)'); return; }
+    if (stat.size === 0) { missing.push(rel + ' (empty)'); return; }
+    try { fs.accessSync(abs, fs.constants.R_OK); }
+    catch { missing.push(rel + ' (unreadable)'); }
   };
   for (const rel of REQUIRED_BUILD_FILES) check(rel);
   let html = '';
@@ -40,7 +49,7 @@ function validateBuild(root = ROOT) {
     try { rel = decodeURIComponent(ref.replace(/^\.?\//, '')); } catch { continue; }
     const abs = path.normalize(path.join(root, rel));
     if (abs !== root && !abs.startsWith(root + path.sep)) { missing.push(rel + ' (outside build root)'); continue; }
-    if (!missing.includes(rel)) check(rel);
+    check(rel);
   }
   return missing;
 }

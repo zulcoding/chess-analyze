@@ -123,6 +123,61 @@ test('startup fails on partial build (index present, referenced asset missing)',
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+// Dot R2 P2: the size-only guard let a directory (nonzero size) stand in
+// for an asset, so startup looked healthy while / 404'd. Assets must be
+// regular readable files; anything else fails closed at startup.
+function writeCompleteBuild(root) {
+  const write = (rel, body) => {
+    fs.mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), body);
+  };
+  write('index.html', '<script type="module" src="/assets/index-test.js"></script><h1>chess</h1>');
+  write('assets/index-test.js', 'console.log(1)');
+  write('vendor/chess.js', '// chess.js fixture');
+  for (const f of ['stockfish-19-lite.js', 'stockfish-19-lite.wasm',
+                   'stockfish-19-lite-single.js', 'stockfish-19-lite-single.wasm']) {
+    write(`engine/${f}`, 'fixture');
+  }
+}
+function replaceWithDirectory(root, rel) {
+  const abs = path.join(root, rel);
+  fs.rmSync(abs, { force: true });
+  fs.mkdirSync(abs, { recursive: true });
+  fs.writeFileSync(path.join(abs, 'placeholder'), 'x'); // nonzero directory size
+  assert.ok(fs.statSync(abs).isDirectory());
+}
+
+test('startup fails closed when index.html is a directory, not a file', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-dirindex-'));
+  try {
+    writeCompleteBuild(root);
+    replaceWithDirectory(root, 'index.html');
+    const { child, output } = spawnServer(root, 18149);
+    const code = await waitExit(child);
+    if (code === 'timeout') child.kill();
+    assert.notEqual(code, 'timeout', 'server must exit, not listen healthy');
+    assert.notEqual(code, 0, 'exit code must be non-zero');
+    assert.match(output(), /refusing to start: incomplete build/);
+    assert.match(output(), /index\.html \(not a regular file\)/);
+    await assert.rejects(fetch('http://127.0.0.1:18149/healthz'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}, 15000);
+
+test('startup fails closed when a referenced asset is a directory', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-dirasset-'));
+  try {
+    writeCompleteBuild(root);
+    replaceWithDirectory(root, 'assets/index-test.js');
+    const { child, output } = spawnServer(root, 18150);
+    const code = await waitExit(child);
+    if (code === 'timeout') child.kill();
+    assert.notEqual(code, 'timeout', 'server must exit, not listen healthy');
+    assert.notEqual(code, 0, 'exit code must be non-zero');
+    assert.match(output(), /assets\/index-test\.js \(not a regular file\)/);
+    await assert.rejects(fetch('http://127.0.0.1:18150/healthz'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}, 15000);
+
 test('startup succeeds and serves / with a complete build', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-built-'));
   const write = (rel, body) => {
