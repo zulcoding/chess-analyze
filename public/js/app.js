@@ -1,6 +1,6 @@
 import { Chess } from '/vendor/chess.js';
-import { Engine } from '/js/engine.js?v=5';
-import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=5';
+import { Engine } from '/js/engine.js?v=6';
+import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=6';
 
 const $ = (id) => document.getElementById(id);
 const PIECES = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
@@ -64,7 +64,7 @@ function currentChess() {
 function interactive() {
   if (state.tab === 'analysis') return true;
   if (state.tab === 'play') return state.bot && !state.bot.over && state.bot.chess.turn() === state.bot.color;
-  return !!state.retry; // review tab: only during retry
+  return !!state.retry && !state.retry.locked; // review tab: only during retry, locked after verdict
 }
 
 // ---------- Board rendering ----------
@@ -285,7 +285,7 @@ function loadPgn(pgn, sourceLabel = '') {
   // New game invalidates any in-flight review/retry from the previous game.
   state.gameGen++;
   state.reviewGen++;
-  if (state.reviewing) { state.cancelReview = true; engine.stop(); }
+  if (state.reviewing) { state.cancelReview = true; engine.stop(state.reviewToken); }
   state.reviewing = false;
   $('btn-review').disabled = false;
   $('btn-cancel').hidden = true;
@@ -359,6 +359,8 @@ async function runReview() {
   }
   state.reviewing = true;
   state.cancelReview = false;
+  const reviewToken = engine.createToken();
+  state.reviewToken = reviewToken;
   $('btn-review').disabled = true;
   $('btn-cancel').hidden = false;
   $('review-progress').hidden = false;
@@ -368,7 +370,7 @@ async function runReview() {
   try {
     for (let i = 0; i < fens.length; i++) {
       if (stale()) throw new Error('cancelled');
-      if (state.cancelReview) { engine.stop(); throw new Error('cancelled'); }
+      if (state.cancelReview) { engine.stop(reviewToken); throw new Error('cancelled'); }
       const chess = new Chess(fens[i]);
       const turn = chess.turn();
       let result;
@@ -378,7 +380,7 @@ async function runReview() {
         result = { bestmove: null, lines: [{ score: { cp: 0 }, pv: [] }] };
       } else {
         const caps = { 12: 400, 14: 700, 15: 1000, 16: 1500, 18: 3000 };
-        result = await engine.search(fens[i], { depth, multipv: 2, movetime: caps[depth] || 700 });
+        result = await engine.search(fens[i], { depth, multipv: 2, movetime: caps[depth] || 700, token: reviewToken });
       }
       const line0 = result.lines[0] || { score: { cp: 0 }, pv: [] };
       const whiteCp = scoreToWhiteCp(line0.score, turn);
@@ -572,7 +574,7 @@ function startRetry() {
     .map((l, i) => (['inaccuracy', 'mistake', 'miss', 'blunder'].includes(l) ? i : -1))
     .filter((i) => i >= 0);
   if (!queue.length) { $('retry-box').hidden = false; $('retry-box').textContent = 'No mistakes to retry — clean game! 🎉'; return; }
-  state.retry = { queue, idx: 0, solved: 0, gen: (state.retry?.gen || 0) + 1, gameGen: state.gameGen };
+  state.retry = { queue, idx: 0, solved: 0, credited: new Set(), locked: false, gen: (state.retry?.gen || 0) + 1, gameGen: state.gameGen };
   showRetry();
 }
 function showRetry() {
@@ -586,6 +588,7 @@ function showRetry() {
   $('retry-quit').onclick = () => { if (state.retry) state.retry.gen++; state.retry = null; $('retry-box').hidden = true; renderBoard(); };
 }
 function nextRetry() {
+  state.retry.locked = false;
   state.retry.idx++;
   if (state.retry.idx >= state.retry.queue.length) {
     $('retry-box').innerHTML = `<b>Done!</b> Solved ${state.retry.solved}/${state.retry.queue.length}.`;
@@ -595,7 +598,8 @@ function nextRetry() {
 }
 async function checkRetryMove(from, to, promotion) {
   const retry = state.retry;
-  if (!retry || retry.gameGen !== state.gameGen) return;
+  if (!retry || retry.locked || retry.gameGen !== state.gameGen) return;
+  if (retry.credited.has(retry.idx)) return; // credit is idempotent per puzzle
   const gen = retry.gen;
   const attempt = (retry.attempt = (retry.attempt || 0) + 1);
   const owns = () => state.retry === retry && retry.gen === gen && retry.attempt === attempt
@@ -613,7 +617,7 @@ async function checkRetryMove(from, to, promotion) {
   let verdict;
   if (playedUci === best) {
     verdict = `✅ <b>${mv.san}</b> — that's the engine's best move!`;
-    retry.solved++;
+    retry.credited.add(retry.idx); retry.solved = retry.credited.size;
   } else {
     let res;
     try {
@@ -636,10 +640,11 @@ async function checkRetryMove(from, to, promotion) {
       ? winPercent(state.review.positions[ply].whiteCp)
       : 100 - winPercent(state.review.positions[ply].whiteCp);
     const loss = Math.max(0, winBest - winAfter);
-    if (loss <= 3) { verdict = `✅ <b>${mv.san}</b> — good move (best: ${uciToSan(fen, best)}).`; retry.solved++; }
+    if (loss <= 3) { verdict = `✅ <b>${mv.san}</b> — good move (best: ${uciToSan(fen, best)}).`; retry.credited.add(retry.idx); retry.solved = retry.credited.size; }
     else if (loss <= 10) verdict = `🟡 <b>${mv.san}</b> — playable, but ${uciToSan(fen, best)} was better.`;
     else verdict = `❌ <b>${mv.san}</b> still loses ground. Best was <b>${uciToSan(fen, best)}</b>.`;
   }
+  retry.locked = true;
   $('retry-box').innerHTML = verdict + ' <button id="retry-next">Next</button>';
   $('retry-next').onclick = nextRetry;
   renderBoard();
@@ -730,7 +735,7 @@ async function analyzePosition() {
   let res;
   try {
     res = await engine.search(fen, {
-      depth: 16, multipv,
+      depth: 16, multipv, token: engine.createToken(),
       onInfo: (lines) => { if (token === analysisToken) renderAnalysisLines(fen, lines); },
     });
   } catch (err) {
@@ -773,13 +778,14 @@ async function botMove() {
   if (!bot || bot.over) return;
   const gen = bot.gen;
   const fen = bot.chess.fen();
+  bot.searchToken = engine.createToken();
   $('bot-status').textContent = 'Bot is thinking…';
   const [kind, val] = bot.level.split(':');
   const opts = kind === 'skill' ? { skill: +val, movetime: 600 }
     : kind === 'elo' ? { elo: +val, movetime: 800 }
     : { depth: 18 };
   let res;
-  try { res = await engine.search(fen, opts); } catch (err) {
+  try { res = await engine.search(fen, { ...opts, token: bot.searchToken }); } catch (err) {
     if (state.bot === bot && !bot.over && bot.gen === gen && bot.chess.fen() === fen) {
       $('bot-status').innerHTML = `Engine error: ${escapeHtml(err.message)}. ` +
         '<button id="bot-retry">Retry bot move</button>';
@@ -868,7 +874,7 @@ $('btn-review').onclick = () => {
     runReview();
   } catch (err) { $('import-error').textContent = 'PGN error: ' + err.message; }
 };
-$('btn-cancel').onclick = () => { state.cancelReview = true; engine.stop(); };
+$('btn-cancel').onclick = () => { state.cancelReview = true; engine.stop(state.reviewToken); };
 $('btn-retry').onclick = startRetry;
 $('btn-to-analysis').onclick = () => {
   state.analysis.load(state.game.fens[state.ply]);
@@ -897,7 +903,7 @@ $('btn-takeback').onclick = () => {
   if (!state.bot) return;
   const bot = state.bot;
   bot.gen++; // invalidate any in-flight bot search
-  engine.stop();
+  engine.stop(bot.searchToken);
   // Undo back to the user's turn: 1 ply while bot is thinking, else 2.
   let undone = 0;
   while (bot.chess.history().length && undone < 2) {
@@ -913,7 +919,7 @@ $('btn-takeback').onclick = () => {
 $('btn-resign').onclick = () => {
   if (!state.bot) return;
   state.bot.gen++;
-  engine.stop();
+  engine.stop(state.bot.searchToken);
   state.bot.over = true;
   $('bot-status').textContent = 'You resigned. Bot wins.';
   $('btn-review-bot').hidden = false;
@@ -929,4 +935,4 @@ $('btn-review-bot').onclick = () => {
 // Init with sample game loaded (not reviewed yet)
 loadPgn(SAMPLE_PGN);
 goToPly(0);
-engine.ready.then(() => renderBoard());
+engine.ready.then(() => renderBoard(), () => renderBoard());

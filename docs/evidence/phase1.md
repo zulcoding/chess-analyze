@@ -25,3 +25,8 @@ Live: https://chess.rizeva.my.id (Oracle static + NPM, COOP/COEP verified)
   no-WebCrypto disables persisted cache; Engine extracted to
   public/js/engine.js with fake-worker tests (timeout/cancel/error/restart).
   Tests 17/17, e2e rerun OK.
+- Dot round 3 @8504374: 86/100 (2 P2 + 1 P3). Fixes next commit: request-local
+  cancel tokens (queued cancel never starts, active other owner untouched,
+  fake-worker A/B test), retry credit idempotent per puzzle + board locked
+  after verdict, bounded worker restart with backoff (max 5), ready
+  rejection handled. Tests 19/19.

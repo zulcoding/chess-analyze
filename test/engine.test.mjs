@@ -17,7 +17,7 @@ class FakeWorker {
       reply('info depth 10 multipv 1 score cp 25 pv e2e4 e7e5');
       reply('bestmove e2e4');
     }
-    if (cmd === 'stop' && this.behavior === 'ok') reply('bestmove e2e4');
+    if (cmd === 'stop' && (this.behavior === 'ok' || this.behavior === 'stop-replies')) reply('bestmove e2e4');
   }
   terminate() { this.terminated = true; }
 }
@@ -69,4 +69,33 @@ test('worker error rejects pending search', async () => {
   await new Promise((r) => setTimeout(r, 20));
   workers[0].onerror(new Error('boom'));
   await assertion;
+});
+
+test('cancel queued request B does not stop active A and B never starts', async () => {
+  const { engine, workers } = makeEngine(['silent-search']);
+  const tokenA = engine.createToken();
+  const tokenB = engine.createToken();
+  const a = engine.search('fenA', { depth: 10, timeoutMs: 5000, token: tokenA });
+  const b = engine.search('fenB', { depth: 10, timeoutMs: 5000, token: tokenB });
+  const bAssert = assert.rejects(b, /cancelled/);
+  await new Promise((r) => setTimeout(r, 30)); // A active, B queued
+  engine.stop(tokenB);
+  assert.ok(!workers[0].sent.includes('stop'), 'active search A must not receive stop');
+  // Let A finish manually
+  workers[0].onmessage({ data: 'bestmove e2e4' });
+  const resA = await a;
+  assert.equal(resA.bestmove, 'e2e4');
+  await bAssert;
+  assert.ok(!workers[0].sent.some((c) => c.includes('fenB')), 'cancelled queued B must never start');
+});
+
+test('cancel active request sends stop only to its owner', async () => {
+  const { engine, workers } = makeEngine(['stop-replies']);
+  const token = engine.createToken();
+  const pending = engine.search('fen', { depth: 10, token });
+  await new Promise((r) => setTimeout(r, 20));
+  engine.stop(token);
+  const res = await pending; // fake replies bestmove on stop
+  assert.equal(res.bestmove, 'e2e4');
+  assert.ok(workers[0].sent.includes('stop'));
 });

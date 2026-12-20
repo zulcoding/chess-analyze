@@ -6,6 +6,7 @@ export class Engine {
     this.onStatus = onStatus || (() => {});
     this.queue = Promise.resolve();
     this.pending = null;
+    this.restartCount = 0;
     this.ready = this.init();
     this.ready.catch(() => {}); // surfaced per-search instead
   }
@@ -43,13 +44,23 @@ export class Engine {
       p.reject(err);
     }
     try { this.worker.terminate(); } catch { /* already gone */ }
+    this.restartCount++;
+    if (this.restartCount > 5) {
+      // Permanent startup failure: stop restarting, searches reject explicitly.
+      this.onStatus('engine: failed to load');
+      this.ready = Promise.reject(err);
+      this.ready.catch(() => {});
+      return;
+    }
+    const backoff = Math.min(30000, 500 * 2 ** (this.restartCount - 1));
     this.onStatus('engine: restarting…');
-    this.ready = this.init();
+    this.ready = new Promise((r) => setTimeout(r, backoff)).then(() => this.init());
     this.ready.catch(() => { this.onStatus('engine: failed to load'); });
   }
   send(cmd) { this.worker.postMessage(cmd); }
   onLine(line) {
     if (line === 'uciok' && this._uciResolve) {
+      this.restartCount = 0;
       this._uciResolve(); this._uciResolve = null; this._uciReject = null; return;
     }
     const p = this.pending;
@@ -72,16 +83,20 @@ export class Engine {
       p.resolve({ bestmove: best === '(none)' ? null : best, lines: p.lines.filter(Boolean) });
     }
   }
-  // opts: {depth, movetime, multipv, skill, elo, onInfo, timeoutMs}
+  // A cancel token owns one search request (queued or active).
+  createToken() { return { cancelled: false }; }
+  // opts: {depth, movetime, multipv, skill, elo, onInfo, timeoutMs, token}
   search(fen, opts = {}) {
     const run = async () => {
+      if (opts.token?.cancelled) throw new Error('cancelled');
       await this.ready;
+      if (opts.token?.cancelled) throw new Error('cancelled');
       return new Promise((resolve, reject) => {
         const timeoutMs = opts.timeoutMs || Math.max(30000, (opts.movetime || 0) * 10);
         const timer = setTimeout(
           () => this.fail(new Error(`engine search timed out after ${Math.round(timeoutMs / 1000)}s`)),
           timeoutMs);
-        this.pending = { lines: [], resolve, reject, onInfo: opts.onInfo, timer };
+        this.pending = { lines: [], resolve, reject, onInfo: opts.onInfo, timer, token: opts.token || null };
         if (opts.skill !== undefined) {
           this.send('setoption name UCI_LimitStrength value false');
           this.send(`setoption name Skill Level value ${opts.skill}`);
@@ -104,9 +119,14 @@ export class Engine {
   }
   // Ask the engine to stop; if it does not answer with bestmove promptly,
   // restart the worker and reject the pending search as cancelled.
-  stop() {
+  // stop(token): cancel only that request. A queued request is marked and
+  // never starts; an active one gets UCI stop. Other owners are untouched.
+  // stop() with no token stops the active search (legacy callers).
+  stop(token) {
+    if (token) token.cancelled = true;
     const p = this.pending;
     if (!p) return;
+    if (token && p.token !== token) return;
     this.send('stop');
     setTimeout(() => {
       if (this.pending === p) this.fail(new Error('cancelled'));
