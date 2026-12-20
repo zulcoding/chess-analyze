@@ -42,3 +42,32 @@ test('index served with COOP/COEP headers', async () => {
   assert.equal(r.headers.get('cross-origin-embedder-policy'), 'require-corp');
   assert.equal(r.headers.get('cross-origin-opener-policy'), 'same-origin');
 });
+
+import { createRequire } from 'node:module';
+const { fetchJson } = createRequire(import.meta.url)('../server/server.cjs');
+
+test('redirect to disallowed origin is rejected before following', async () => {
+  const calls = [];
+  const fakeFetch = async (url) => {
+    calls.push(String(url));
+    return { status: 302, ok: false, headers: { get: () => 'https://evil.example/steal' } };
+  };
+  await assert.rejects(
+    fetchJson('https://api.chess.com/pub/player/x/games/archives', {}, fakeFetch),
+    /origin not allowed/);
+  assert.equal(calls.length, 1); // evil URL was never requested
+});
+
+test('redirect within allowed origin is followed', async () => {
+  const calls = [];
+  const fakeFetch = async (url) => {
+    calls.push(String(url));
+    if (calls.length === 1) {
+      return { status: 301, ok: false, headers: { get: () => 'https://api.chess.com/pub/player/x/games/2026/12' } };
+    }
+    return { status: 200, ok: true, headers: { get: () => null }, json: async () => ({ games: [] }) };
+  };
+  const res = await fetchJson('https://api.chess.com/pub/player/x/games/archives', {}, fakeFetch);
+  assert.equal(res.status, 200);
+  assert.equal(calls.length, 2);
+});

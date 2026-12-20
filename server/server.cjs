@@ -25,25 +25,32 @@ const gzipCache = new Map();
 // Same-origin so COEP/CORS/UA quirks never break import in the browser.
 const importCache = new Map();
 const UPSTREAM_ORIGINS = new Set(['https://api.chess.com', 'https://lichess.org']);
-async function fetchJson(url, headers = {}) {
-  const target = new URL(url);
-  if (!UPSTREAM_ORIGINS.has(target.origin)) throw new Error('upstream origin not allowed');
-  let res;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      res = await fetch(target, {
-        headers: { 'User-Agent': 'ChessAnalyze/1.0 (+https://chess.rizeva.my.id)', ...headers },
-        signal: AbortSignal.timeout(20000),
-        redirect: 'follow',
-      });
-      break;
-    } catch (err) {
-      if (attempt >= 1) throw err; // one retry: upstream occasionally drops sockets
+async function fetchJson(url, headers = {}, fetchImpl = fetch) {
+  let target = new URL(url);
+  for (let hop = 0; ; hop++) {
+    if (!UPSTREAM_ORIGINS.has(target.origin)) throw new Error('upstream origin not allowed');
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetchImpl(target, {
+          headers: { 'User-Agent': 'ChessAnalyze/1.0 (+https://chess.rizeva.my.id)', ...headers },
+          signal: AbortSignal.timeout(20000),
+          redirect: 'manual', // validate redirect target BEFORE following it
+        });
+        break;
+      } catch (err) {
+        if (attempt >= 1) throw err; // one retry: upstream occasionally drops sockets
+      }
     }
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location || hop >= 3) throw new Error('upstream redirect not allowed');
+      target = new URL(location, target);
+      continue; // origin re-validated at loop top before any request is issued
+    }
+    if (!res.ok) throw new Error(`upstream ${res.status}`);
+    return res;
   }
-  if (!UPSTREAM_ORIGINS.has(new URL(res.url).origin)) throw new Error('upstream redirect not allowed');
-  if (!res.ok) throw new Error(`upstream ${res.status}`);
-  return res;
 }
 async function importGames(source, user) {
   const key = source + ':' + user.toLowerCase();
@@ -151,4 +158,7 @@ const server = http.createServer(async (req, res) => {
     res.end(req.method === 'HEAD' ? undefined : data);
   });
 });
-server.listen(PORT, '127.0.0.1', () => console.log(`chess-analyze listening on 127.0.0.1:${PORT}`));
+if (require.main === module) {
+  server.listen(PORT, '127.0.0.1', () => console.log(`chess-analyze listening on 127.0.0.1:${PORT}`));
+}
+module.exports = { fetchJson, importGames, server };

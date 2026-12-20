@@ -18,3 +18,10 @@ Live: https://chess.rizeva.my.id (Oracle static + NPM, COOP/COEP verified)
   (stale review publish, worker failure/timeout, takeback race, retry
   navigation coherence, cache identity/storage, server bad-encoding 400).
   Fixes in the following commit on feat/phase1-app; exact head + CI in PR.
+- Dot round 2 @45a912e: 72/100 (4 P2 + 2 P3). Fixes next commit: cancel
+  rechecked after await + before publish/cache, progress writes guarded;
+  retry attempt ownership + engine-error controls; bot retryable error;
+  redirect validated before following (manual, injected-fetch tests);
+  no-WebCrypto disables persisted cache; Engine extracted to
+  public/js/engine.js with fake-worker tests (timeout/cancel/error/restart).
+  Tests 17/17, e2e rerun OK.

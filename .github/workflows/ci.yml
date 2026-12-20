@@ -17,6 +17,7 @@ jobs:
         run: |
           node --check server/server.cjs
           node --check public/js/app.js
+          node --check public/js/engine.js
           node --check public/js/chess-math.js
       - name: Server smoke test
         run: |

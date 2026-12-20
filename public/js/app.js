@@ -1,5 +1,6 @@
 import { Chess } from '/vendor/chess.js';
-import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=4';
+import { Engine } from '/js/engine.js?v=5';
+import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=5';
 
 const $ = (id) => document.getElementById(id);
 const PIECES = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
@@ -32,119 +33,7 @@ for (const line of BOOK_LINES) {
   for (let i = 1; i <= parts.length; i++) bookPrefixes.add(parts.slice(0, i).join(' '));
 }
 
-// ---------- Engine ----------
-class Engine {
-  constructor() {
-    this.queue = Promise.resolve();
-    this.pending = null;
-    this.ready = this.init();
-    this.ready.catch(() => {}); // surfaced per-search instead
-  }
-  init() {
-    return new Promise((resolve, reject) => {
-      const multi = self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined';
-      const file = multi ? '/engine/stockfish-19-lite.js' : '/engine/stockfish-19-lite-single.js';
-      this.mode = multi ? 'multi-thread' : 'single-thread';
-      this.worker = new Worker(file);
-      this.worker.onmessage = (e) => this.onLine(String(e.data));
-      this.worker.onerror = () => this.fail(new Error('engine worker failed to load'));
-      this._uciResolve = resolve;
-      this._uciReject = reject;
-      this._initTimer = setTimeout(
-        () => this.fail(new Error('engine worker did not initialize within 15s')), 15000);
-      this.send('uci');
-    }).then(async () => {
-      clearTimeout(this._initTimer);
-      const threads = this.mode === 'multi-thread'
-        ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
-      this.send(`setoption name Threads value ${threads}`);
-      this.send('setoption name Hash value 64');
-      this.send('isready');
-      $('engine-status').textContent = `engine: Stockfish 19 lite · ${this.mode} · ${threads} thread${threads > 1 ? 's' : ''}`;
-    });
-  }
-  // Terminate the worker, reject anything pending, and start a fresh worker
-  // so the next search is usable even if the old one never replies.
-  fail(err) {
-    clearTimeout(this._initTimer);
-    if (this._uciReject) { this._uciReject(err); this._uciResolve = null; this._uciReject = null; }
-    if (this.pending) {
-      const p = this.pending; this.pending = null;
-      clearTimeout(p.timer);
-      p.reject(err);
-    }
-    try { this.worker.terminate(); } catch { /* already gone */ }
-    $('engine-status').textContent = 'engine: restarting…';
-    this.ready = this.init();
-    this.ready.catch(() => { $('engine-status').textContent = 'engine: failed to load'; });
-  }
-  send(cmd) { this.worker.postMessage(cmd); }
-  onLine(line) {
-    if (line === 'uciok' && this._uciResolve) {
-      this._uciResolve(); this._uciResolve = null; this._uciReject = null; return;
-    }
-    const p = this.pending;
-    if (!p) return;
-    if (line.startsWith('info ') && line.includes(' pv ')) {
-      const get = (k) => { const m = line.match(new RegExp(` ${k} (-?\\d+)`)); return m ? +m[1] : null; };
-      const multipv = get('multipv') || 1;
-      const mate = line.match(/ score mate (-?\d+)/);
-      const cp = line.match(/ score cp (-?\d+)/);
-      const pv = line.split(' pv ')[1].trim().split(/\s+/);
-      p.lines[multipv - 1] = {
-        depth: get('depth'), multipv, pv,
-        score: mate ? { mate: +mate[1] } : { cp: cp ? +cp[1] : 0 },
-      };
-      if (p.onInfo) p.onInfo(p.lines.filter(Boolean));
-    } else if (line.startsWith('bestmove')) {
-      const best = line.split(/\s+/)[1];
-      this.pending = null;
-      clearTimeout(p.timer);
-      p.resolve({ bestmove: best === '(none)' ? null : best, lines: p.lines.filter(Boolean) });
-    }
-  }
-  // opts: {depth, movetime, multipv, skill, elo, onInfo, timeoutMs}
-  search(fen, opts = {}) {
-    const run = async () => {
-      await this.ready;
-      return new Promise((resolve, reject) => {
-        const timeoutMs = opts.timeoutMs || Math.max(30000, (opts.movetime || 0) * 10);
-        const timer = setTimeout(
-          () => this.fail(new Error(`engine search timed out after ${Math.round(timeoutMs / 1000)}s`)),
-          timeoutMs);
-        this.pending = { lines: [], resolve, reject, onInfo: opts.onInfo, timer };
-        if (opts.skill !== undefined) {
-          this.send('setoption name UCI_LimitStrength value false');
-          this.send(`setoption name Skill Level value ${opts.skill}`);
-        } else if (opts.elo) {
-          this.send('setoption name Skill Level value 20');
-          this.send('setoption name UCI_LimitStrength value true');
-          this.send(`setoption name UCI_Elo value ${opts.elo}`);
-        } else {
-          this.send('setoption name UCI_LimitStrength value false');
-          this.send('setoption name Skill Level value 20');
-        }
-        this.send(`setoption name MultiPV value ${opts.multipv || 1}`);
-        this.send(`position fen ${fen}`);
-        this.send(`go depth ${opts.depth || 14}` + (opts.movetime ? ` movetime ${opts.movetime}` : ''));
-      });
-    };
-    const result = this.queue.then(run, run);
-    this.queue = result.catch(() => {});
-    return result;
-  }
-  // Ask the engine to stop; if it does not answer with bestmove promptly,
-  // restart the worker and reject the pending search as cancelled.
-  stop() {
-    const p = this.pending;
-    if (!p) return;
-    this.send('stop');
-    setTimeout(() => {
-      if (this.pending === p) this.fail(new Error('cancelled'));
-    }, 1500);
-  }
-}
-const engine = new Engine();
+const engine = new Engine({ onStatus: (t) => { $('engine-status').textContent = t; } });
 
 // ---------- State ----------
 const state = {
@@ -445,7 +334,7 @@ async function pgnIdentity(pgn) {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pgn));
     return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   } catch {
-    return 'len' + pgn.length + ':' + hashCode(pgn);
+    return null; // no exact identity available: persisted cache disabled
   }
 }
 
@@ -459,9 +348,9 @@ async function runReview() {
   const depth = +$('review-depth').value;
   const pgnHash = await pgnIdentity(game.pgn);
   if (stale()) return;
-  const cacheKey = 'review:v3:' + pgnHash + ':' + depth;
+  const cacheKey = pgnHash ? 'review:v3:' + pgnHash + ':' + depth : null;
   let cached = null;
-  try { cached = localStorage.getItem(cacheKey); } catch { cached = null; /* storage blocked = cache miss */ }
+  try { cached = cacheKey ? localStorage.getItem(cacheKey) : null; } catch { cached = null; /* storage blocked = cache miss */ }
   if (cached) {
     try {
       const hit = validateReviewCache(JSON.parse(cached), { pgnHash, depth, moves: game.moves.length });
@@ -496,14 +385,17 @@ async function runReview() {
       const mateWhite = line0.score.mate != null
         ? (line0.score.mate === 0 ? (turn === 'w' ? -1 : 1) : (turn === 'w' ? line0.score.mate : -line0.score.mate))
         : null;
+      if (stale() || state.cancelReview) throw new Error('cancelled');
       positions.push({
         whiteCp, mateWhite, best: result.bestmove, pv: line0.pv || [],
         secondWhiteCp: result.lines[1] ? scoreToWhiteCp(result.lines[1].score, turn) : null,
         mateForMover: line0.score.mate != null && line0.score.mate > 0,
       });
-      const pct = Math.round((i + 1) / fens.length * 100);
-      $('progress-fill').style.width = pct + '%';
-      $('progress-text').textContent = `Analyzing position ${i + 1}/${fens.length} · depth ${depth}`;
+      if (!stale()) {
+        const pct = Math.round((i + 1) / fens.length * 100);
+        $('progress-fill').style.width = pct + '%';
+        $('progress-text').textContent = `Analyzing position ${i + 1}/${fens.length} · depth ${depth}`;
+      }
     }
   } catch (err) {
     if (!stale()) {
@@ -515,7 +407,15 @@ async function runReview() {
     }
     return;
   }
-  if (stale()) return; // a newer game owns the UI now; do not publish
+  if (stale() || state.cancelReview) {
+    if (!stale()) {
+      state.reviewing = false;
+      $('btn-review').disabled = false;
+      $('btn-cancel').hidden = true;
+      $('review-progress').hidden = true;
+    }
+    return; // cancelled or a newer game owns the UI; do not publish/cache
+  }
   // Classify each move
   const labels = [];
   const accMoves = [];
@@ -548,7 +448,7 @@ async function runReview() {
     seconds: Math.round((performance.now() - started) / 100) / 10,
   };
   try {
-    localStorage.setItem(cacheKey, JSON.stringify({ v: 3, pgnHash, depth, review: state.review }));
+    if (cacheKey) localStorage.setItem(cacheKey, JSON.stringify({ v: 3, pgnHash, depth, review: state.review }));
   } catch { /* storage full/blocked */ }
   state.reviewing = false;
   $('btn-review').disabled = false;
@@ -697,6 +597,9 @@ async function checkRetryMove(from, to, promotion) {
   const retry = state.retry;
   if (!retry || retry.gameGen !== state.gameGen) return;
   const gen = retry.gen;
+  const attempt = (retry.attempt = (retry.attempt || 0) + 1);
+  const owns = () => state.retry === retry && retry.gen === gen && retry.attempt === attempt
+    && retry.gameGen === state.gameGen;
   const ply = retry.queue[retry.idx];
   if (state.ply !== ply) return; // board must show the puzzle position
   const fen = state.game.fens[ply];
@@ -712,8 +615,19 @@ async function checkRetryMove(from, to, promotion) {
     verdict = `✅ <b>${mv.san}</b> — that's the engine's best move!`;
     retry.solved++;
   } else {
-    const res = await engine.search(chess.fen(), { depth: 14 });
-    if (state.retry !== retry || retry.gen !== gen || retry.gameGen !== state.gameGen) return;
+    let res;
+    try {
+      res = await engine.search(chess.fen(), { depth: 14 });
+    } catch (err) {
+      if (!owns()) return;
+      $('retry-box').innerHTML = `Engine error: ${escapeHtml(err.message)}. ` +
+        '<button id="retry-next">Next</button> <button id="retry-skip2">Skip</button> <button id="retry-quit2">Quit</button>';
+      $('retry-next').onclick = nextRetry;
+      $('retry-skip2').onclick = nextRetry;
+      $('retry-quit2').onclick = () => { retry.gen++; state.retry = null; $('retry-box').hidden = true; renderBoard(); };
+      return;
+    }
+    if (!owns()) return;
     const line = res.lines[0] || { score: { cp: 0 } };
     const whiteCp = scoreToWhiteCp(line.score, chess.turn());
     const mover = state.game.moves[ply].color;
@@ -865,7 +779,14 @@ async function botMove() {
     : kind === 'elo' ? { elo: +val, movetime: 800 }
     : { depth: 18 };
   let res;
-  try { res = await engine.search(fen, opts); } catch { return; }
+  try { res = await engine.search(fen, opts); } catch (err) {
+    if (state.bot === bot && !bot.over && bot.gen === gen && bot.chess.fen() === fen) {
+      $('bot-status').innerHTML = `Engine error: ${escapeHtml(err.message)}. ` +
+        '<button id="bot-retry">Retry bot move</button>';
+      $('bot-retry').onclick = () => botMove();
+    }
+    return;
+  }
   if (state.bot !== bot || bot.over || bot.gen !== gen || bot.chess.fen() !== fen) return;
   if (res.bestmove) {
     try {
