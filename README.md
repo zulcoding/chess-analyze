@@ -19,7 +19,7 @@ quirks; only the public username is sent.
 
 ```bash
 node server/server.cjs        # http://127.0.0.1:8145
-node --test test/chess-math.test.mjs             # unit tests (classification / accuracy / PGN)
+node --test test/*.test.mjs             # unit tests (classification / accuracy / PGN)
 ```
 
 ## Notes
