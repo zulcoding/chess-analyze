@@ -27,6 +27,25 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle0', timeout: 30000 });
 
+  // Mobile import popup: closed by default, opens as bottom sheet, Escape closes.
+  const closedTransform = await page.$eval('#import-card', (el) => getComputedStyle(el).visibility);
+  if (closedTransform !== 'hidden') fail(`import popup not closed by default (${closedTransform})`);
+  await page.click('#btn-import-open');
+  await new Promise((r) => setTimeout(r, 350));
+  const openState = await page.evaluate(() => ({
+    open: document.body.classList.contains('import-open'),
+    modal: document.getElementById('import-card').getAttribute('aria-modal'),
+    focused: document.activeElement.id,
+  }));
+  if (!openState.open || openState.modal !== 'true' || openState.focused !== 'import-user')
+    fail(`import popup open state ${JSON.stringify(openState)}`);
+  await page.keyboard.press('Escape');
+  await new Promise((r) => setTimeout(r, 350));
+  if (await page.evaluate(() => document.body.classList.contains('import-open')))
+    fail('Escape did not close import popup');
+  await page.click('#btn-import-open');
+  await new Promise((r) => setTimeout(r, 350));
+
   // Source chip click mirrors into the hidden select fetchGames() reads.
   await page.click('.source-chip[data-source="lichess"]');
   const source = await page.$eval('#import-source', (el) => el.value);

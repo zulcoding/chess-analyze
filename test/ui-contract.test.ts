@@ -106,3 +106,13 @@ test('chessground SVG board wired, unicode pieces gone from board', () => {
   assert.match(css, /#board cg-board\{/);
   assert.match(css, /\.board-wrap\{gap:0;width:100vw\}/);
 });
+
+test('mobile import popup bottom-sheet, desktop inline', () => {
+  for (const id of ['btn-import-open','import-backdrop','import-card','btn-import-close']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(html, /id="import-card" role="dialog"/);
+  assert.match(css, /#btn-import-open,#btn-import-close\{display:none\}/);
+  assert.match(css, /body\.import-open \.import-card\{transform:none/);
+  assert.match(app, /function openImport\(\)/);
+  assert.match(app, /e\.key === 'Escape'/);
+  assert.match(app, /importMq\.addEventListener/);
+});

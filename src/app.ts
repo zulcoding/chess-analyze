@@ -688,6 +688,7 @@ async function fetchGames() {
           $('pgn-input').value = g.pgn;
           loadPgn(g.pgn);
           $('import-error').textContent = '';
+          closeImport();
           runReview();
         } catch (err) { $('import-error').textContent = err.message; }
       };
@@ -907,6 +908,43 @@ function setImportTab(pgn) {
   $('import-tab-user').setAttribute('aria-selected', String(!pgn));
   $('import-tab-pgn').setAttribute('aria-selected', String(pgn));
 }
+// Mobile import popup (bottom sheet). Desktop: card stays inline, these are no-ops.
+const importMq = window.matchMedia('(max-width: 980px)');
+let importLastFocus = null;
+function isImportOpen() { return document.body.classList.contains('import-open'); }
+function openImport() {
+  if (!importMq.matches) return;
+  importLastFocus = document.activeElement;
+  document.body.classList.add('import-open');
+  $('import-backdrop').hidden = false;
+  $('import-card').setAttribute('aria-modal', 'true');
+  $('btn-import-open').setAttribute('aria-expanded', 'true');
+  const target = $('import-pgn-panel').hidden ? $('import-user') : $('pgn-input');
+  requestAnimationFrame(() => target.focus({ preventScroll: true }));
+}
+function closeImport() {
+  if (!isImportOpen()) return;
+  document.body.classList.remove('import-open');
+  $('import-backdrop').hidden = true;
+  $('import-card').setAttribute('aria-modal', 'false');
+  $('btn-import-open').setAttribute('aria-expanded', 'false');
+  if (importLastFocus?.focus) importLastFocus.focus({ preventScroll: true });
+}
+$('btn-import-open').onclick = openImport;
+$('btn-import-close').onclick = closeImport;
+$('import-backdrop').onclick = closeImport;
+document.addEventListener('keydown', (e) => {
+  if (!isImportOpen()) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeImport(); return; }
+  if (e.key !== 'Tab') return;
+  const items = [...$('import-card').querySelectorAll('button,input,select,textarea,[tabindex]')]
+    .filter((el) => !el.hidden && !el.disabled && el.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+importMq.addEventListener?.('change', (e) => { if (!e.matches) closeImport(); });
 $('import-tab-user').onclick = () => setImportTab(false);
 $('import-tab-pgn').onclick = () => setImportTab(true);
 
@@ -923,7 +961,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowLeft') replayStep(() => goToPly(state.ply - 1));
   if (e.key === 'ArrowRight') replayStep(() => goToPly(state.ply + 1));
 });
-$('btn-sample').onclick = () => { $('pgn-input').value = SAMPLE_PGN; loadPgn(SAMPLE_PGN); };
+$('btn-sample').onclick = () => { $('pgn-input').value = SAMPLE_PGN; loadPgn(SAMPLE_PGN); closeImport(); };
 $('pgn-file').onchange = async (e) => {
   const file = e.target.files[0];
   if (!file) return;
