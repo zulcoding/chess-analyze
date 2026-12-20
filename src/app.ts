@@ -913,6 +913,36 @@ function setImportTab(pgn) {
 const importMq = window.matchMedia('(max-width: 980px)');
 let importLastFocus = null;
 function isImportOpen() { return document.body.classList.contains('import-open'); }
+// Keyboard-safe sheet geometry: track the visual viewport so an overlay
+// on-screen keyboard (layout viewport unchanged, visual viewport shrunk)
+// lifts the sheet above the keyboard instead of covering the username
+// input and Fetch/Review actions. CSS consumes the two custom properties.
+function syncImportViewport() {
+  if (!isImportOpen()) return;
+  const vv = window.visualViewport;
+  const vvHeight = vv ? vv.height : window.innerHeight;
+  const kbInset = vv ? Math.max(0, window.innerHeight - (vv.offsetTop + vv.height)) : 0;
+  const root = document.documentElement.style;
+  root.setProperty('--import-vv-height', `${Math.round(vvHeight)}px`);
+  root.setProperty('--import-kb-inset', `${Math.round(kbInset)}px`);
+  document.body.classList.toggle('import-keyboard', kbInset > 80);
+}
+function clearImportViewport() {
+  const root = document.documentElement.style;
+  root.removeProperty('--import-vv-height');
+  root.removeProperty('--import-kb-inset');
+  document.body.classList.remove('import-keyboard');
+}
+window.visualViewport?.addEventListener('resize', syncImportViewport);
+window.visualViewport?.addEventListener('scroll', syncImportViewport);
+// Keep the focused field (and its row's action) inside the visible sheet
+// area once the keyboard has finished animating.
+$('import-card').addEventListener('focusin', (e) => {
+  if (!isImportOpen()) return;
+  const el = e.target as HTMLElement;
+  if (el.matches('input,textarea,select'))
+    setTimeout(() => { syncImportViewport(); el.scrollIntoView({ block: 'nearest' }); }, 60);
+});
 // Background regions made inert while the mobile sheet is modal. The card
 // lives inside .side-col > #tab-review, so inert its siblings, not ancestors.
 function importBackground() {
@@ -929,12 +959,14 @@ function openImport() {
   $('import-card').setAttribute('aria-modal', 'true');
   $('btn-import-open').setAttribute('aria-expanded', 'true');
   importBackground().forEach((el: any) => { el.inert = true; });
+  syncImportViewport();
   const target = $('import-pgn-panel').hidden ? $('import-user') : $('pgn-input');
   requestAnimationFrame(() => target.focus({ preventScroll: true }));
 }
 function closeImport() {
   if (!isImportOpen()) return;
   document.body.classList.remove('import-open');
+  clearImportViewport();
   $('import-backdrop').hidden = true;
   $('import-card').removeAttribute('role');
   $('import-card').removeAttribute('aria-modal');
