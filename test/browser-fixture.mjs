@@ -27,6 +27,25 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle0', timeout: 30000 });
 
+  // Import trigger is in the first viewport without scrolling, above the
+  // board and clear of the fixed thumb controls / bottom nav — even on a
+  // short 700px phone viewport where it used to hide behind those bars.
+  for (const h of [844, 700]) {
+    await page.setViewport({ width: 390, height: h });
+    await new Promise((r) => setTimeout(r, 250));
+    const vis = await page.evaluate(() => {
+      const b = document.getElementById('btn-import-open').getBoundingClientRect();
+      const board = document.getElementById('board').getBoundingClientRect();
+      const ctl = document.querySelector('.board-controls').getBoundingClientRect();
+      const nav = document.querySelector('nav').getBoundingClientRect();
+      return { top: b.top, bottom: b.bottom, boardTop: board.top, ctlTop: ctl.top, navTop: nav.top, scrollY, innerH: innerHeight };
+    });
+    if (!(vis.scrollY === 0 && vis.top >= 0 && vis.bottom <= vis.boardTop && vis.bottom < vis.ctlTop && vis.bottom < vis.navTop && vis.bottom <= vis.innerH))
+      fail(`import trigger not first-viewport visible at height ${h}: ${JSON.stringify(vis)}`);
+  }
+  await page.setViewport({ width: 390, height: 844 });
+  await new Promise((r) => setTimeout(r, 250));
+
   // Mobile import popup: closed by default, opens as bottom sheet, Escape closes.
   const closedTransform = await page.$eval('#import-card', (el) => getComputedStyle(el).visibility);
   if (closedTransform !== 'hidden') fail(`import popup not closed by default (${closedTransform})`);
@@ -112,6 +131,10 @@ try {
     await page.$eval(`.tab[data-tab="${tab}"]`, (el) => el.click());
     const active = await page.$eval(`#tab-${tab}`, (el) => el.classList.contains('active')); // pane activates
     if (!active) fail(`tab ${tab} did not activate`);
+    // Import trigger is Review-only on mobile.
+    const trig = await page.$eval('#btn-import-open', (el) => getComputedStyle(el).display);
+    if (trig !== (tab === 'review' ? 'block' : 'none'))
+      fail(`import trigger display on ${tab} tab: ${trig}`);
   }
   // Strength chip mirrors bot-level select.
   await page.$eval('.tab[data-tab="play"]', (el) => el.click());

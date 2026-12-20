@@ -821,6 +821,7 @@ document.querySelectorAll('.tab').forEach((t: any) => {
     document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
     document.querySelectorAll('.tabpane').forEach((p: any) => p.classList.toggle('active', p.id === 'tab-' + t.dataset.tab));
     state.tab = t.dataset.tab;
+    document.body.dataset.tab = state.tab;
     stopPlay();
     syncReplayControls();
     state.selected = null; state.legalTargets = [];

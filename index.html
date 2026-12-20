@@ -8,7 +8,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
 <meta name="theme-color" content="#17181a">
 </head>
-<body>
+<body data-tab="review">
 <header>
   <div class="brand"><span class="logo">♞</span> Chess Analyze <span class="tag">Stockfish 19 WASM · free · in-browser</span></div>
   <nav>
@@ -21,6 +21,10 @@
 
 <main>
   <section class="board-col">
+    <!-- Mobile only (CSS): first-viewport Import trigger above the board, so
+         it is never below the fold or under the fixed thumb/nav bars.
+         Desktop keeps the inline import card and hides this button. -->
+    <button id="btn-import-open" class="primary big" aria-haspopup="dialog" aria-controls="import-card" aria-expanded="false">⇪ Import a game</button>
     <div id="player-top" class="player-bar"></div>
     <div class="board-wrap">
       <div id="eval-bar" aria-label="Evaluation"><div id="eval-fill"></div><span id="eval-text">0.0</span></div>
@@ -43,7 +47,6 @@
 
   <section class="side-col">
     <div id="tab-review" class="tabpane active">
-      <button id="btn-import-open" class="primary big" aria-haspopup="dialog" aria-controls="import-card" aria-expanded="false">⇪ Import a game</button>
       <div id="import-backdrop" hidden></div>
       <div class="card import-card" id="import-card" aria-labelledby="import-title">
         <div class="sheet-grab" aria-hidden="true"></div>
