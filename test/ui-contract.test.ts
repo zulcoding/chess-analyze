@@ -116,6 +116,13 @@ test('mobile import popup bottom-sheet, desktop inline', () => {
   assert.match(app, /el\.inert = true/);
   assert.match(css, /#btn-import-open,#btn-import-close\{display:none\}/);
   assert.match(css, /body\.import-open \.import-card\{transform:none/);
+  // First-viewport trigger: above the board, Review tab only, so short
+  // phones never hide it below the fold / under the fixed bars.
+  assert.ok(html.indexOf('id="btn-import-open"') < html.indexOf('id="player-top"'),
+    'import trigger must sit above the board');
+  assert.ok(html.includes('<body data-tab="review">'));
+  assert.match(css, /body\[data-tab="review"\] #btn-import-open\{display:block/);
+  assert.match(app, /document\.body\.dataset\.tab = state\.tab/);
   assert.match(app, /function openImport\(\)/);
   assert.match(app, /e\.key === 'Escape'/);
   assert.match(app, /importMq\.addEventListener/);
