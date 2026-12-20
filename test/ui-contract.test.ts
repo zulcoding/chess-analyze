@@ -96,3 +96,13 @@ test('bot strengths keep every Phase 1 level as chips', () => {
   assert.match(app, /wireChips\('\.strength-chip', 'bot-level', 'level'\)/);
   assert.match(app, /wireChips\('\.color-chip', 'bot-color', 'color'\)/);
 });
+
+test('chessground SVG board wired, unicode pieces gone from board', () => {
+  assert.match(app, /from '@lichess-org\/chessground'/);
+  assert.match(app, /chessground\.cburnett\.css/);
+  assert.match(app, /movable: \{/);
+  assert.match(app, /autoShapes: boardShapes/);
+  assert.ok(!app.includes("k: '♚'"), 'unicode piece map must be gone');
+  assert.match(css, /#board cg-board\{/);
+  assert.match(css, /\.board-wrap\{gap:0;width:100vw\}/);
+});

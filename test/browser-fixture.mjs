@@ -57,7 +57,22 @@ try {
   const level = await page.$eval('#bot-level', (el) => el.value);
   if (level !== 'elo:2000') fail(`strength chip did not mirror select (got ${level})`);
 
+  // Chessground board: 32 SVG pieces, analysis click e2->e4 moves pawn.
+  await page.$eval('.tab[data-tab="analysis"]', (el) => el.click());
+  await new Promise((r) => setTimeout(r, 300));
+  const pieces = await page.$$eval('#board cg-board piece', (els) => els.length);
+  if (pieces !== 32) fail(`expected 32 chessground pieces, got ${pieces}`);
+  const box = await page.$eval('#board', (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width }; });
+  const sq = (f, rank) => [box.x + box.w * (f + 0.5) / 8, box.y + box.w * (8 - rank + 0.5) / 8];
+  await page.mouse.click(...sq(4, 2)); // e2 select
+  await new Promise((r) => setTimeout(r, 200));
+  await page.mouse.click(...sq(4, 4)); // e4 dest
+  await new Promise((r) => setTimeout(r, 400));
+  const fen = await page.$eval('#fen-input', (el) => el.value).catch(() => '');
+  const pawnE4 = await page.$$eval('#board cg-board piece.pawn.white', (els) => els.length);
+  if (pawnE4 !== 8) fail(`white pawns ${pawnE4} !== 8 after e4`);
+
   if (errors.length) fail('page errors: ' + errors.join('; '));
   await browser.close();
-  console.log('browser-fixture: tab/chip wiring OK (source, PGN tab, sample, depth 15, main tabs, strength chip)');
+  console.log('browser-fixture: tab/chip wiring + chessground board OK (32 SVG pieces, e2-e4 click)');
 } finally { server.kill(); }

@@ -36,8 +36,13 @@ function validateBuild(root = ROOT) {
     try { stat = fs.statSync(abs); } catch { missing.push(rel); return; }
     if (!stat.isFile()) { missing.push(rel + ' (not a regular file)'); return; }
     if (stat.size === 0) { missing.push(rel + ' (empty)'); return; }
-    try { fs.accessSync(abs, fs.constants.R_OK); }
-    catch { missing.push(rel + ' (unreadable)'); }
+    // accessSync alone can pass on files that then fail to read (stale
+    // NFS/FUSE handles, ACL quirks): actually read the first byte.
+    try {
+      const fd = fs.openSync(abs, 'r');
+      try { if (fs.readSync(fd, Buffer.alloc(1), 0, 1, 0) !== 1) missing.push(rel + ' (unreadable)'); }
+      finally { fs.closeSync(fd); }
+    } catch { missing.push(rel + ' (unreadable)'); }
   };
   for (const rel of REQUIRED_BUILD_FILES) check(rel);
   let html = '';

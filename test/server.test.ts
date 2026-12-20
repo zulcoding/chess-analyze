@@ -50,7 +50,7 @@ test('index served with COOP/COEP headers', async () => {
 });
 
 import { createRequire } from 'node:module';
-const { fetchJson } = createRequire(import.meta.url)('../server/server.cjs');
+const { fetchJson, validateBuild } = createRequire(import.meta.url)('../server/server.cjs');
 
 test('redirect to disallowed origin is rejected before following', async () => {
   const calls = [];
@@ -206,4 +206,22 @@ test('startup succeeds and serves / with a complete build', async () => {
     child.kill();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('validateBuild actually reads files (P3: not accessSync-only)', () => {
+  const src = fs.readFileSync('server/server.cjs', 'utf8');
+  assert.ok(!src.includes('fs.accessSync'), 'accessSync must be replaced by actual read');
+  assert.match(src, /readSync/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-build-'));
+  try {
+    for (const rel of ['index.html', 'vendor/chess.js', 'engine/stockfish-19-lite.js',
+      'engine/stockfish-19-lite.wasm', 'engine/stockfish-19-lite-single.js',
+      'engine/stockfish-19-lite-single.wasm']) {
+      fs.mkdirSync(path.join(dir, path.dirname(rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), 'x');
+    }
+    assert.deepEqual(validateBuild(dir), []);
+    fs.writeFileSync(path.join(dir, 'index.html'), '');
+    assert.ok(validateBuild(dir).some((m) => m.includes('index.html')));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
