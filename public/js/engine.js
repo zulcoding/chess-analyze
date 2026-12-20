@@ -22,14 +22,22 @@ export class Engine {
       this._uciReject = reject;
       this._initTimer = setTimeout(
         () => this.fail(new Error('engine worker did not initialize within 15s')), 15000);
+      this._initTimer.unref?.();
       this.send('uci');
     }).then(async () => {
-      clearTimeout(this._initTimer);
+      // Configure, then require readyok before the engine counts as usable
+      // (and before the restart budget resets).
       const threads = this.mode === 'multi-thread'
         ? Math.max(1, Math.min(4, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1)) : 1;
-      this.send(`setoption name Threads value ${threads}`);
-      this.send('setoption name Hash value 64');
-      this.send('isready');
+      await new Promise((resolve, reject) => {
+        this._readyResolve = resolve;
+        this._readyReject = reject;
+        this.send(`setoption name Threads value ${threads}`);
+        this.send('setoption name Hash value 64');
+        this.send('isready');
+      });
+      clearTimeout(this._initTimer);
+      this.restartCount = 0;
       this.onStatus(`engine: Stockfish 19 lite · ${this.mode} · ${threads} thread${threads > 1 ? 's' : ''}`);
     });
   }
@@ -38,6 +46,7 @@ export class Engine {
   fail(err) {
     clearTimeout(this._initTimer);
     if (this._uciReject) { this._uciReject(err); this._uciResolve = null; this._uciReject = null; }
+    if (this._readyReject) { this._readyReject(err); this._readyResolve = null; this._readyReject = null; }
     if (this.pending) {
       const p = this.pending; this.pending = null;
       clearTimeout(p.timer);
@@ -60,8 +69,10 @@ export class Engine {
   send(cmd) { this.worker.postMessage(cmd); }
   onLine(line) {
     if (line === 'uciok' && this._uciResolve) {
-      this.restartCount = 0;
       this._uciResolve(); this._uciResolve = null; this._uciReject = null; return;
+    }
+    if (line === 'readyok' && this._readyResolve) {
+      this._readyResolve(); this._readyResolve = null; this._readyReject = null; return;
     }
     const p = this.pending;
     if (!p) return;

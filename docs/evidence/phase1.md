@@ -30,3 +30,7 @@ Live: https://chess.rizeva.my.id (Oracle static + NPM, COOP/COEP verified)
   fake-worker A/B test), retry credit idempotent per puzzle + board locked
   after verdict, bounded worker restart with backoff (max 5), ready
   rejection handled. Tests 19/19.
+- Dot round 4 @b537a54: 89/100 (1 P2 + 1 P3). Fixes next commit: analysis
+  stores and cancels obsolete token on every new position/MultiPV change
+  (A/B/C regression test), readyok required before usable/restart-budget
+  reset (partial-startup fake-worker test). Tests 21/21.

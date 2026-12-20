@@ -1,6 +1,6 @@
 import { Chess } from '/vendor/chess.js';
-import { Engine } from '/js/engine.js?v=6';
-import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=6';
+import { Engine } from '/js/engine.js?v=7';
+import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=7';
 
 const $ = (id) => document.getElementById(id);
 const PIECES = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
@@ -722,8 +722,11 @@ async function fetchGames() {
 
 // ---------- Analysis ----------
 let analysisToken = 0;
+let analysisCancelToken = null;
 async function analyzePosition() {
   const token = ++analysisToken;
+  if (analysisCancelToken) engine.stop(analysisCancelToken); // supersede obsolete analysis
+  analysisCancelToken = engine.createToken();
   const fen = state.analysis.fen();
   if (state.analysis.isGameOver()) {
     $('analysis-lines').innerHTML = '<p class="hint">Game over: ' +
@@ -735,11 +738,13 @@ async function analyzePosition() {
   let res;
   try {
     res = await engine.search(fen, {
-      depth: 16, multipv, token: engine.createToken(),
+      depth: 16, multipv, token: analysisCancelToken,
       onInfo: (lines) => { if (token === analysisToken) renderAnalysisLines(fen, lines); },
     });
   } catch (err) {
-    if (token === analysisToken) $('analysis-lines').innerHTML = `<p class="error">Engine error: ${escapeHtml(err.message)}</p>`;
+    if (token === analysisToken && err.message !== 'cancelled') {
+      $('analysis-lines').innerHTML = `<p class="error">Engine error: ${escapeHtml(err.message)}</p>`;
+    }
     return;
   }
   if (token !== analysisToken) return;

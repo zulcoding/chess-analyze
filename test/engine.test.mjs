@@ -13,6 +13,7 @@ class FakeWorker {
     this.sent.push(cmd);
     const reply = (line) => setTimeout(() => this.onmessage?.({ data: line }), 0);
     if (cmd === 'uci' && this.behavior !== 'never-init') reply('uciok');
+    if (cmd === 'isready' && this.behavior !== 'never-ready') reply('readyok');
     if (cmd.startsWith('go ') && this.behavior === 'ok') {
       reply('info depth 10 multipv 1 score cp 25 pv e2e4 e7e5');
       reply('bestmove e2e4');
@@ -98,4 +99,31 @@ test('cancel active request sends stop only to its owner', async () => {
   const res = await pending; // fake replies bestmove on stop
   assert.equal(res.bestmove, 'e2e4');
   assert.ok(workers[0].sent.includes('stop'));
+});
+
+test('superseded analysis B never starts; latest C runs after active A', async () => {
+  const { engine, workers } = makeEngine(['silent-search']);
+  const tokA = engine.createToken(), tokB = engine.createToken(), tokC = engine.createToken();
+  const a = engine.search('fenA', { depth: 10, timeoutMs: 5000, token: tokA });
+  const b = engine.search('fenB', { depth: 10, timeoutMs: 5000, token: tokB });
+  const bAssert = assert.rejects(b, /cancelled/);
+  await new Promise((r) => setTimeout(r, 30)); // A active, B queued
+  engine.stop(tokB); // B superseded before starting (analysis path)
+  const c = engine.search('fenC', { depth: 10, timeoutMs: 5000, token: tokC });
+  workers[0].onmessage({ data: 'bestmove e2e4' }); // finish A
+  assert.equal((await a).bestmove, 'e2e4');
+  await bAssert;
+  await new Promise((r) => setTimeout(r, 30)); // C starts
+  assert.ok(!workers[0].sent.some((cmd) => cmd.includes('fenB')));
+  assert.ok(workers[0].sent.some((cmd) => cmd.includes('fenC')));
+  workers[0].onmessage({ data: 'bestmove d2d4' }); // finish C
+  assert.equal((await c).bestmove, 'd2d4');
+});
+
+test('uciok without readyok does not reset restart budget', async () => {
+  const { engine, workers } = makeEngine(['never-ready']);
+  engine.restartCount = 3;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(engine.restartCount, 3); // partial startup is not usable
+  assert.ok(workers[0].sent.includes('isready'));
 });
