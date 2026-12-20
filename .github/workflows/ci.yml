@@ -1,0 +1,27 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests
+        run: node --test test/chess-math.test.mjs
+      - name: Syntax check
+        run: |
+          node --check server/server.cjs
+          node --check public/js/app.js
+          node --check public/js/chess-math.js
+      - name: Server smoke test
+        run: |
+          CHESS_PORT=8145 node server/server.cjs &
+          sleep 1
+          curl -sf http://127.0.0.1:8145/healthz
+          curl -sfI http://127.0.0.1:8145/ | grep -qi "cross-origin-embedder-policy: require-corp"
+          curl -sf "http://127.0.0.1:8145/api/games?source=bad&user=x" -o /dev/null && exit 1 || true
