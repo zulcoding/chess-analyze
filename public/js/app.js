@@ -139,20 +139,27 @@ function drawArrows() {
   if (state.tab === 'review' && state.review && state.game) {
     const pos = state.review.positions[state.ply];
     const played = state.game.moves[state.ply];
-    if (pos?.best && played && pos.best !== played.from + played.to + (played.promotion || '')) {
-      drawArrow(pos.best.slice(0, 2), pos.best.slice(2, 4), '#81b64c');
-    } else if (pos?.best && !played) {
-      drawArrow(pos.best.slice(0, 2), pos.best.slice(2, 4), '#81b64c');
+    const playedUci = played ? played.from + played.to + (played.promotion || '') : null;
+    if (pos?.best && playedUci && pos.best !== playedUci) {
+      // Played move faint red, engine best in the accent green on top.
+      drawArrow(played.from, played.to, '#c0564f', 12, 0.5);
+      drawArrow(pos.best.slice(0, 2), pos.best.slice(2, 4), '#7da05c');
+    } else if (pos?.best) {
+      drawArrow(pos.best.slice(0, 2), pos.best.slice(2, 4), '#7da05c');
     }
   }
-  if (state.tab === 'analysis' && state.analysisLines?.[0]?.pv?.[0]) {
-    const u = state.analysisLines[0].pv[0];
-    drawArrow(u.slice(0, 2), u.slice(2, 4), '#81b64c');
+  if (state.tab === 'analysis' && state.analysisLines?.length) {
+    const second = state.analysisLines[1]?.pv?.[0];
+    const first = state.analysisLines[0]?.pv?.[0];
+    if (second && second !== first) drawArrow(second.slice(0, 2), second.slice(2, 4), '#a3a099', 11, 0.45);
+    if (first) drawArrow(first.slice(0, 2), first.slice(2, 4), '#7da05c');
   }
 }
 function setEval(whiteCp, mateWhite) {
   const win = mateWhite != null ? (mateWhite > 0 ? 100 : 0) : winPercent(whiteCp);
   $('eval-fill').style.height = win + '%';
+  // White's share grows from White's side of the board, flipped or not.
+  $('eval-bar').classList.toggle('flipped', state.orientation === 'b');
   $('eval-text').textContent = formatEval(whiteCp, mateWhite);
 }
 function renderEval() {
@@ -183,8 +190,12 @@ function renderPlayers() {
     black = state.bot.color === 'b' ? 'You' : botName;
   }
   const acc = state.review?.accuracy;
-  const fmt = (name, color) => `<span>${color === 'w' ? '♔' : '♚'} ${escapeHtml(name)}</span>` +
-    (acc && state.tab === 'review' ? `<span class="acc">${acc[color]}% accuracy</span>` : '');
+  // Accuracy chips for both players are always visible; "—" before a review.
+  const fmt = (name, color) => {
+    const value = acc && state.tab === 'review' && acc[color] != null ? acc[color] + '%' : '—%';
+    return `<span class="player-name">${color === 'w' ? '♔' : '♚'} ${escapeHtml(name)}</span>` +
+      `<span class="acc-chip${value === '—%' ? ' pending' : ''}" title="Accuracy">${value} acc</span>`;
+  };
   const topColor = state.orientation === 'w' ? 'b' : 'w';
   top.innerHTML = fmt(topColor === 'w' ? white : black, topColor);
   bottom.innerHTML = fmt(topColor === 'w' ? black : white, topColor === 'w' ? 'b' : 'w');
@@ -283,6 +294,7 @@ function loadPgn(pgn, sourceLabel = '') {
     if (m) headers[m[1]] = m[2];
   }
   // New game invalidates any in-flight review/retry from the previous game.
+  stopPlay();
   state.gameGen++;
   state.reviewGen++;
   if (state.reviewing) { state.cancelReview = true; engine.stop(state.reviewToken); }
@@ -467,6 +479,7 @@ function finishReview() {
   renderSummary();
   renderMoveList();
   drawGraph();
+  setSheetExpanded(true); // summary lands in the sheet: make sure it is open
   goToPly(state.game.moves.length);
 }
 function renderSummary() {
@@ -500,7 +513,7 @@ function renderMoveList() {
   });
   if (state.game.moves.length % 2 === 1) html += '<div></div>';
   el.innerHTML = html;
-  el.querySelectorAll('.move-btn').forEach((b) => { b.onclick = () => goToPly(+b.dataset.ply); });
+  el.querySelectorAll('.move-btn').forEach((b) => { b.onclick = () => { stopPlay(); goToPly(+b.dataset.ply); }; });
   const cur = el.querySelector('.current');
   if (cur) el.scrollTop = Math.max(0, cur.offsetTop - el.clientHeight / 2);
 }
@@ -534,7 +547,7 @@ function updateMoveDetail() {
 }
 function drawGraph() {
   const svg = $('eval-graph');
-  if (!state.review) { svg.innerHTML = '<text x="300" y="50" fill="#a7a29a" font-size="14" text-anchor="middle">Eval graph appears after a review</text>'; return; }
+  if (!state.review) { svg.innerHTML = '<text x="300" y="50" fill="#a3a099" font-size="14" text-anchor="middle">Eval graph appears after a review</text>'; return; }
   const pts = state.review.positions.map((p, i) => {
     const x = i / (state.review.positions.length - 1) * 600;
     const y = 45 - (winPercent(p.whiteCp) - 50) / 50 * 42;
@@ -543,15 +556,18 @@ function drawGraph() {
   const line = pts.map((p) => p.join(',')).join(' ');
   const area = `0,45 ${line} 600,45`;
   const curX = state.ply / (state.review.positions.length - 1) * 600;
+  const [curPtX, curPtY] = pts[state.ply];
+  // A classification dot for every reviewed move, colored by its label.
   const dots = state.review.labels.map((label, i) => {
-    if (!['blunder', 'mistake', 'miss', 'brilliant'].includes(label)) return '';
+    if (!LABELS[label]) return '';
     const [x, y] = pts[i + 1];
-    return `<circle cx="${x}" cy="${y}" r="4" fill="${LABELS[label].color}"/>`;
+    return `<circle cx="${x}" cy="${y}" r="3.5" fill="${LABELS[label].color}"><title>${LABELS[label].text}</title></circle>`;
   }).join('');
-  svg.innerHTML = `<polygon points="${area}" fill="rgba(245,245,245,.28)"/><line x1="0" y1="45" x2="600" y2="45" stroke="#555"/><polyline points="${line}" fill="none" stroke="#81b64c" stroke-width="2"/>${dots}<line x1="${curX}" y1="0" x2="${curX}" y2="90" stroke="#f0c15c" stroke-width="2"/>`;
+  svg.innerHTML = `<polygon points="${area}" fill="rgba(242,239,232,.22)"/><line x1="0" y1="45" x2="600" y2="45" stroke="#34363b"/><polyline points="${line}" fill="none" stroke="#7da05c" stroke-width="2"/>${dots}<line x1="${curX}" y1="0" x2="${curX}" y2="90" stroke="#eceae6" stroke-width="1.5" opacity="0.65"/><circle cx="${curPtX}" cy="${curPtY}" r="5" fill="#17181a" stroke="#eceae6" stroke-width="2"/>`;
 }
 $('eval-graph').addEventListener('click', (e) => {
   if (!state.review) return;
+  stopPlay();
   const rect = e.currentTarget.getBoundingClientRect();
   const frac = (e.clientX - rect.left) / rect.width;
   goToPly(Math.round(frac * state.game.moves.length));
@@ -841,6 +857,7 @@ document.querySelectorAll('.tab').forEach((t) => {
     document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
     document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + t.dataset.tab));
     state.tab = t.dataset.tab;
+    stopPlay();
     state.selected = null; state.legalTargets = [];
     if (state.tab === 'analysis' && state.game && !state.analysisHistory.length) {
       state.analysis.load(state.game.fens[state.ply]);
@@ -849,17 +866,78 @@ document.querySelectorAll('.tab').forEach((t) => {
     if (state.tab === 'analysis') analyzePosition();
   };
 });
-$('btn-start').onclick = () => goToPly(0);
-$('btn-prev').onclick = () => goToPly(state.ply - 1);
-$('btn-next').onclick = () => goToPly(state.ply + 1);
-$('btn-end').onclick = () => state.game && goToPly(state.game.moves.length);
+// ---------- Gambit UI: autoplay, sheet, chips, import tabs ----------
+let playTimer = null;
+function stopPlay() {
+  if (playTimer) { clearInterval(playTimer); playTimer = null; }
+  const btn = $('btn-play');
+  if (btn) {
+    btn.classList.remove('playing');
+    btn.setAttribute('aria-pressed', 'false');
+    $('play-ic').textContent = '▶';
+    $('play-lbl').textContent = 'Play';
+  }
+}
+function togglePlay() {
+  if (playTimer) { stopPlay(); return; }
+  if (!state.game || state.retry) return;
+  if (state.ply >= state.game.moves.length) goToPly(0);
+  $('btn-play').classList.add('playing');
+  $('btn-play').setAttribute('aria-pressed', 'true');
+  $('play-ic').textContent = '❚❚';
+  $('play-lbl').textContent = 'Pause';
+  playTimer = setInterval(() => {
+    if (!state.game || state.retry || state.ply >= state.game.moves.length) { stopPlay(); return; }
+    goToPly(state.ply + 1);
+    if (state.ply >= state.game.moves.length) stopPlay();
+  }, 900);
+}
+function setSheetExpanded(expanded) {
+  $('moves-sheet').classList.toggle('collapsed', !expanded);
+  $('sheet-toggle').setAttribute('aria-expanded', String(expanded));
+}
+$('sheet-toggle').onclick = () =>
+  setSheetExpanded($('moves-sheet').classList.contains('collapsed'));
+// Chip groups mirror their hidden <select>, which stays the single source
+// of truth read by fetchGames()/newBotGame().
+function wireChips(selector, selectId, datasetKey) {
+  document.querySelectorAll(selector).forEach((chip) => {
+    chip.onclick = () => {
+      $(selectId).value = chip.dataset[datasetKey];
+      document.querySelectorAll(selector).forEach((c) => {
+        const on = c === chip;
+        c.classList.toggle('active', on);
+        c.setAttribute('aria-pressed', String(on));
+      });
+    };
+  });
+}
+wireChips('.source-chip', 'import-source', 'source');
+wireChips('.strength-chip', 'bot-level', 'level');
+wireChips('.color-chip', 'bot-color', 'color');
+function setImportTab(pgn) {
+  $('import-user-panel').hidden = pgn;
+  $('import-pgn-panel').hidden = !pgn;
+  $('import-tab-user').classList.toggle('active', !pgn);
+  $('import-tab-pgn').classList.toggle('active', pgn);
+  $('import-tab-user').setAttribute('aria-selected', String(!pgn));
+  $('import-tab-pgn').setAttribute('aria-selected', String(pgn));
+}
+$('import-tab-user').onclick = () => setImportTab(false);
+$('import-tab-pgn').onclick = () => setImportTab(true);
+
+$('btn-start').onclick = () => { stopPlay(); goToPly(0); };
+$('btn-prev').onclick = () => { stopPlay(); goToPly(state.ply - 1); };
+$('btn-play').onclick = togglePlay;
+$('btn-next').onclick = () => { stopPlay(); goToPly(state.ply + 1); };
+$('btn-end').onclick = () => { stopPlay(); if (state.game) goToPly(state.game.moves.length); };
 $('btn-flip').onclick = () => { state.orientation = state.orientation === 'w' ? 'b' : 'w'; renderBoard(); };
 $('chk-arrow').onchange = renderBoard;
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input,textarea,select')) return;
   if (state.tab !== 'review') return;
-  if (e.key === 'ArrowLeft') goToPly(state.ply - 1);
-  if (e.key === 'ArrowRight') goToPly(state.ply + 1);
+  if (e.key === 'ArrowLeft') { stopPlay(); goToPly(state.ply - 1); }
+  if (e.key === 'ArrowRight') { stopPlay(); goToPly(state.ply + 1); }
 });
 $('btn-sample').onclick = () => { $('pgn-input').value = SAMPLE_PGN; loadPgn(SAMPLE_PGN); };
 $('pgn-file').onchange = async (e) => {

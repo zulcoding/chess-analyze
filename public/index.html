@@ -6,8 +6,8 @@
 <title>Chess Analyze — free Stockfish game review in your browser</title>
 <meta name="description" content="Import PGN, Chess.com or Lichess games and get a full Stockfish 19 WASM game review: accuracy, brilliant/mistake/blunder labels, eval graph, analysis board and play vs bot. Runs 100% in your browser.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
-<meta name="theme-color" content="#161512">
-<link rel="stylesheet" href="/css/app.css?v=7">
+<meta name="theme-color" content="#17181a">
+<link rel="stylesheet" href="/css/app.css?v=8">
 </head>
 <body>
 <header>
@@ -24,16 +24,19 @@
   <section class="board-col">
     <div id="player-top" class="player-bar"></div>
     <div class="board-wrap">
-      <div id="eval-bar"><div id="eval-fill"></div><span id="eval-text">0.0</span></div>
+      <div id="eval-bar" aria-label="Evaluation"><div id="eval-fill"></div><span id="eval-text">0.0</span></div>
       <div id="board"></div>
     </div>
     <div id="player-bottom" class="player-bar"></div>
-    <div class="board-controls">
-      <button id="btn-start" title="Start">⏮</button>
-      <button id="btn-prev" title="Previous (←)">◀</button>
-      <button id="btn-next" title="Next (→)">▶</button>
-      <button id="btn-end" title="End">⏭</button>
-      <button id="btn-flip" title="Flip board">⇅ Flip</button>
+    <div class="board-controls" aria-label="Game navigation">
+      <button id="btn-start" class="thumb" title="First move"><span class="thumb-ic">⏮</span><span class="thumb-lbl">First</span></button>
+      <button id="btn-prev" class="thumb" title="Previous (←)"><span class="thumb-ic">◀</span><span class="thumb-lbl">Prev</span></button>
+      <button id="btn-play" class="thumb" title="Play through the game" aria-pressed="false"><span class="thumb-ic" id="play-ic">▶</span><span class="thumb-lbl" id="play-lbl">Play</span></button>
+      <button id="btn-next" class="thumb next" title="Next (→)"><span class="thumb-ic">▶</span><span class="thumb-lbl">Next</span></button>
+      <button id="btn-flip" class="thumb" title="Flip board"><span class="thumb-ic">⇅</span><span class="thumb-lbl">Flip</span></button>
+    </div>
+    <div class="board-subcontrols">
+      <button id="btn-end" title="Last move">⏭ End</button>
       <label class="chk"><input type="checkbox" id="chk-arrow" checked> Best-move arrow</label>
     </div>
     <svg id="eval-graph" viewBox="0 0 600 90" preserveAspectRatio="none" aria-label="Evaluation graph"></svg>
@@ -41,30 +44,44 @@
 
   <section class="side-col">
     <div id="tab-review" class="tabpane active">
-      <div class="card">
+      <div class="card import-card">
+        <div class="sheet-grab" aria-hidden="true"></div>
         <h2>Import a game</h2>
-        <div class="row">
-          <input id="import-user" placeholder="Chess.com or Lichess username">
-          <select id="import-source">
+        <div class="segmented" role="tablist" aria-label="Import method">
+          <button id="import-tab-user" class="seg active" role="tab" aria-selected="true">Username</button>
+          <button id="import-tab-pgn" class="seg" role="tab" aria-selected="false">PGN</button>
+        </div>
+        <div id="import-user-panel">
+          <div class="source-chips" role="group" aria-label="Game source">
+            <button class="source-chip active" data-source="chesscom" aria-pressed="true">Chess.com</button>
+            <button class="source-chip" data-source="lichess" aria-pressed="false">Lichess</button>
+          </div>
+          <select id="import-source" hidden aria-hidden="true" tabindex="-1">
             <option value="chesscom">Chess.com</option>
             <option value="lichess">Lichess</option>
           </select>
-          <button id="btn-fetch-games" class="primary">Fetch games</button>
+          <div class="row">
+            <input id="import-user" placeholder="Username" autocomplete="off" autocapitalize="none" spellcheck="false">
+            <button id="btn-fetch-games" class="primary">Fetch games</button>
+          </div>
+          <div id="game-list"></div>
         </div>
-        <div id="game-list"></div>
-        <textarea id="pgn-input" rows="5" placeholder="…or paste PGN here"></textarea>
-        <div class="row">
-          <label class="file-btn">Upload .pgn<input type="file" id="pgn-file" accept=".pgn,.txt" hidden></label>
-          <button id="btn-sample">Sample game</button>
-          <label>Depth
-            <select id="review-depth">
-              <option value="12">Fast (12)</option>
-              <option value="14">Standard (14)</option>
-              <option value="15" selected>Standard (15)</option>
-              <option value="16">Deep (16)</option>
-              <option value="18">Very deep (18)</option>
-            </select>
-          </label>
+        <div id="import-pgn-panel" hidden>
+          <textarea id="pgn-input" rows="5" placeholder="Paste PGN here…"></textarea>
+          <div class="row">
+            <label class="file-btn">Upload .pgn<input type="file" id="pgn-file" accept=".pgn,.txt" hidden></label>
+            <button id="btn-sample">Sample game</button>
+          </div>
+        </div>
+        <div class="row depth-row">
+          <label class="depth-lbl" for="review-depth">Depth</label>
+          <select id="review-depth">
+            <option value="12">Fast (12)</option>
+            <option value="14">Standard (14)</option>
+            <option value="15" selected>Standard (15)</option>
+            <option value="16">Deep (16)</option>
+            <option value="18">Very deep (18)</option>
+          </select>
         </div>
         <div class="row">
           <button id="btn-review" class="primary big">▶ Review game</button>
@@ -74,21 +91,25 @@
         <div id="import-error" class="error"></div>
       </div>
 
-      <div class="card" id="summary-card" hidden>
-        <h2>Review summary</h2>
-        <div id="summary"></div>
-        <div class="row">
-          <button id="btn-retry">🎯 Retry mistakes</button>
-          <button id="btn-to-analysis">Open in Analysis</button>
+      <section class="card sheet" id="moves-sheet" aria-label="Moves and summary">
+        <button id="sheet-toggle" aria-expanded="true" aria-controls="sheet-body">
+          <span class="sheet-grab" aria-hidden="true"></span>
+          <span class="sheet-title">Moves &amp; summary</span>
+          <span class="sheet-chev" id="sheet-chev" aria-hidden="true">⌄</span>
+        </button>
+        <div id="sheet-body">
+          <div id="summary-card" hidden>
+            <div id="summary"></div>
+            <div class="row">
+              <button id="btn-retry">🎯 Retry mistakes</button>
+              <button id="btn-to-analysis">Open in Analysis</button>
+            </div>
+            <div id="retry-box" hidden></div>
+          </div>
+          <div id="move-detail">Import a game and run a review, or step through the sample.</div>
+          <div id="move-list"></div>
         </div>
-        <div id="retry-box" hidden></div>
-      </div>
-
-      <div class="card">
-        <h2>Moves</h2>
-        <div id="move-detail">Import a game and run a review, or step through the sample.</div>
-        <div id="move-list"></div>
-      </div>
+      </section>
     </div>
 
     <div id="tab-analysis" class="tabpane">
@@ -114,22 +135,33 @@
     <div id="tab-play" class="tabpane">
       <div class="card">
         <h2>Play vs Stockfish bot</h2>
-        <div class="row">
-          <label>Strength
-            <select id="bot-level">
-              <option value="skill:0">~400 · Beginner</option>
-              <option value="skill:3">~800 · Casual</option>
-              <option value="skill:6">~1200 · Club</option>
-              <option value="elo:1600" selected>1600 Elo</option>
-              <option value="elo:2000">2000 Elo</option>
-              <option value="elo:2400">2400 Elo</option>
-              <option value="full">Full strength</option>
-            </select>
-          </label>
-          <label>Play as
-            <select id="bot-color"><option value="w">White</option><option value="b">Black</option></select>
-          </label>
+        <p class="hint">Strength</p>
+        <div class="strength-grid" role="group" aria-label="Bot strength">
+          <button class="strength-chip" data-level="skill:0" aria-pressed="false">~400<span>Beginner</span></button>
+          <button class="strength-chip" data-level="skill:3" aria-pressed="false">~800<span>Casual</span></button>
+          <button class="strength-chip" data-level="skill:6" aria-pressed="false">~1200<span>Club</span></button>
+          <button class="strength-chip active" data-level="elo:1600" aria-pressed="true">1600<span>Elo</span></button>
+          <button class="strength-chip" data-level="elo:2000" aria-pressed="false">2000<span>Elo</span></button>
+          <button class="strength-chip" data-level="elo:2400" aria-pressed="false">2400<span>Elo</span></button>
+          <button class="strength-chip" data-level="full" aria-pressed="false">Max<span>Full strength</span></button>
         </div>
+        <select id="bot-level" hidden aria-hidden="true" tabindex="-1">
+          <option value="skill:0">~400 · Beginner</option>
+          <option value="skill:3">~800 · Casual</option>
+          <option value="skill:6">~1200 · Club</option>
+          <option value="elo:1600" selected>1600 Elo</option>
+          <option value="elo:2000">2000 Elo</option>
+          <option value="elo:2400">2400 Elo</option>
+          <option value="full">Full strength</option>
+        </select>
+        <p class="hint">Play as</p>
+        <div class="source-chips" role="group" aria-label="Play as">
+          <button class="color-chip active" data-color="w" aria-pressed="true">♔ White</button>
+          <button class="color-chip" data-color="b" aria-pressed="false">♚ Black</button>
+        </div>
+        <select id="bot-color" hidden aria-hidden="true" tabindex="-1">
+          <option value="w">White</option><option value="b">Black</option>
+        </select>
         <div class="row">
           <button id="btn-new-bot" class="primary big">New game</button>
           <button id="btn-takeback">Takeback</button>
@@ -153,6 +185,6 @@
   <div class="promo-box"><p>Promote to:</p><div id="promo-choices"></div></div>
 </div>
 
-<script type="module" src="/js/app.js?v=7"></script>
+<script type="module" src="/js/app.js?v=8"></script>
 </body>
 </html>
