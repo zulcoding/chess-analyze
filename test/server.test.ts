@@ -1,10 +1,16 @@
 import { test, beforeAll as before, afterAll as after } from 'vitest';
 import assert from 'node:assert';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const PORT = 18145;
 let proc;
 before(async () => {
+  if (!fs.existsSync('dist/index.html')) {
+    throw new Error('dist build missing: run `npm run build` before `npm test`');
+  }
   proc = spawn('node', ['server/server.cjs'], { env: { ...process.env, CHESS_PORT: String(PORT) } });
   for (let i = 0; i < 50; i++) {
     try { const r = await fetch(`http://127.0.0.1:${PORT}/healthz`); if (r.ok) return; } catch {}
@@ -70,4 +76,79 @@ test('redirect within allowed origin is followed', async () => {
   const res = await fetchJson('https://api.chess.com/pub/player/x/games/archives', {}, fakeFetch);
   assert.equal(res.status, 200);
   assert.equal(calls.length, 2);
+});
+
+// ---- Startup build gate (Dot R1 P2: missing build served as ready) ----
+// Fresh checkout has no dist/; the old public/ fallback made /healthz pass
+// while / 404'd. Startup must fail clearly instead, and a complete build
+// must start and serve /.
+function spawnServer(root, port) {
+  const child = spawn('node', ['server/server.cjs'], {
+    env: { ...process.env, CHESS_PORT: String(port), CHESS_ROOT: root },
+  });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { out += d; });
+  return { child, output: () => out };
+}
+const waitExit = (child, ms = 5000) => Promise.race([
+  new Promise((resolve) => child.once('exit', (code) => resolve(code))),
+  new Promise((resolve) => setTimeout(() => resolve('timeout'), ms)),
+]);
+
+test('startup fails clearly when build is missing (no healthz, no listen)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-nodist-'));
+  try {
+    const { child, output } = spawnServer(root, 18146);
+    const code = await waitExit(child);
+    assert.notEqual(code, 'timeout', 'server must exit, not listen');
+    assert.notEqual(code, 0, 'exit code must be non-zero');
+    assert.match(output(), /refusing to start: incomplete build/);
+    assert.match(output(), /index\.html/);
+    assert.match(output(), /npm run build/);
+    await assert.rejects(fetch('http://127.0.0.1:18146/healthz'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('startup fails on partial build (index present, referenced asset missing)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-partial-'));
+  try {
+    fs.writeFileSync(path.join(root, 'index.html'),
+      '<script type="module" src="/assets/index-deadbeef.js"></script>');
+    const { child, output } = spawnServer(root, 18147);
+    const code = await waitExit(child);
+    assert.notEqual(code, 'timeout');
+    assert.notEqual(code, 0);
+    assert.match(output(), /assets\/index-deadbeef\.js/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('startup succeeds and serves / with a complete build', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-built-'));
+  const write = (rel, body) => {
+    fs.mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), body);
+  };
+  write('index.html', '<script type="module" src="/assets/index-test.js"></script><h1>chess</h1>');
+  write('assets/index-test.js', 'console.log(1)');
+  write('vendor/chess.js', '// chess.js fixture');
+  for (const f of ['stockfish-19-lite.js', 'stockfish-19-lite.wasm',
+                   'stockfish-19-lite-single.js', 'stockfish-19-lite-single.wasm']) {
+    write(`engine/${f}`, 'fixture');
+  }
+  const { child } = spawnServer(root, 18148);
+  try {
+    let home;
+    for (let i = 0; i < 50; i++) {
+      try { home = await fetch('http://127.0.0.1:18148/'); if (home.ok) break; } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(home.status, 200);
+    assert.match(await home.text(), /<h1>chess<\/h1>/);
+    const health = await fetch('http://127.0.0.1:18148/healthz');
+    assert.equal(health.status, 200);
+  } finally {
+    child.kill();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

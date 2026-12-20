@@ -7,7 +7,43 @@ const zlib = require('zlib');
 
 const PORT = process.env.CHESS_PORT || 8145;
 const DIST = path.join(__dirname, '..', 'dist');
-const ROOT = process.env.CHESS_ROOT || (fs.existsSync(path.join(DIST, 'index.html')) ? DIST : path.join(__dirname, '..', 'public'));
+// No public/ fallback: public/ holds only engine/vendor assets, so serving
+// it looks "ready" (/healthz ok) while / 404s. A complete build is required
+// before startup; CHESS_ROOT may point at another complete build directory.
+const ROOT = process.env.CHESS_ROOT ? path.resolve(process.env.CHESS_ROOT) : DIST;
+const REQUIRED_BUILD_FILES = [
+  'index.html',
+  'vendor/chess.js',
+  'engine/stockfish-19-lite.js',
+  'engine/stockfish-19-lite.wasm',
+  'engine/stockfish-19-lite-single.js',
+  'engine/stockfish-19-lite-single.wasm',
+];
+
+// Returns the list of missing/empty build files under root (empty = ready).
+// Beyond the required runtime files, every local asset referenced by
+// index.html must exist, so a partial/stale dist also fails startup.
+function validateBuild(root = ROOT) {
+  const missing = [];
+  const check = (rel) => {
+    try {
+      if (fs.statSync(path.join(root, rel)).size === 0) missing.push(rel + ' (empty)');
+    } catch { missing.push(rel); }
+  };
+  for (const rel of REQUIRED_BUILD_FILES) check(rel);
+  let html = '';
+  try { html = fs.readFileSync(path.join(root, 'index.html'), 'utf8'); } catch { /* already reported */ }
+  for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+    const ref = m[1].split(/[?#]/)[0];
+    if (!ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref)) continue; // data:, http:, anchors
+    let rel;
+    try { rel = decodeURIComponent(ref.replace(/^\.?\//, '')); } catch { continue; }
+    const abs = path.normalize(path.join(root, rel));
+    if (abs !== root && !abs.startsWith(root + path.sep)) { missing.push(rel + ' (outside build root)'); continue; }
+    if (!missing.includes(rel)) check(rel);
+  }
+  return missing;
+}
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -160,6 +196,14 @@ const server = http.createServer(async (req, res) => {
   });
 });
 if (require.main === module) {
+  const missing = validateBuild();
+  if (missing.length) {
+    console.error(
+      `chess-analyze: refusing to start: incomplete build in ${ROOT}\n` +
+      `missing: ${missing.join(', ')}\n` +
+      'Run `npm run build` first (or point CHESS_ROOT at a complete build).');
+    process.exit(1);
+  }
   server.listen(PORT, '127.0.0.1', () => console.log(`chess-analyze listening on 127.0.0.1:${PORT}`));
 }
-module.exports = { fetchJson, importGames, server };
+module.exports = { fetchJson, importGames, server, validateBuild, ROOT };

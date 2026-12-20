@@ -19,7 +19,7 @@ quirks; only the public username is sent.
 
 ```bash
 npm ci && npm run build       # Vite + TypeScript -> dist/
-node server/server.cjs        # serves dist/ at http://127.0.0.1:8145
+node server/server.cjs        # serves dist/ at http://127.0.0.1:8145 (fails fast if dist/ build is missing/incomplete)
 npm test                      # vitest (classification / accuracy / PGN / server)
 node test/browser-fixture.mjs # real tab/chip click wiring (needs Chrome)
 ```
