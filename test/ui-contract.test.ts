@@ -109,7 +109,11 @@ test('chessground SVG board wired, unicode pieces gone from board', () => {
 
 test('mobile import popup bottom-sheet, desktop inline', () => {
   for (const id of ['btn-import-open','import-backdrop','import-card','btn-import-close']) assert.ok(html.includes(`id="${id}"`), id);
-  assert.match(html, /id="import-card" role="dialog"/);
+  assert.ok(!/id="import-card"[^>]*role="dialog"/.test(html), 'desktop inline card must not carry dialog role');
+  assert.match(app, /setAttribute\('role', 'dialog'\)/);
+  assert.match(app, /removeAttribute\('aria-modal'\)/);
+  assert.match(app, /if \(isImportOpen\(\)\) return; \/\/ modal sheet/);
+  assert.match(app, /el\.inert = true/);
   assert.match(css, /#btn-import-open,#btn-import-close\{display:none\}/);
   assert.match(css, /body\.import-open \.import-card\{transform:none/);
   assert.match(app, /function openImport\(\)/);
