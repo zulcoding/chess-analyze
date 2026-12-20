@@ -6,7 +6,8 @@ const path = require('path');
 const zlib = require('zlib');
 
 const PORT = process.env.CHESS_PORT || 8145;
-const ROOT = path.join(__dirname, '..', 'public');
+const DIST = path.join(__dirname, '..', 'dist');
+const ROOT = process.env.CHESS_ROOT || (fs.existsSync(path.join(DIST, 'index.html')) ? DIST : path.join(__dirname, '..', 'public'));
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',

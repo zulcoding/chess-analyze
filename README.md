@@ -18,9 +18,19 @@ quirks; only the public username is sent.
 ## Run
 
 ```bash
-node server/server.cjs        # http://127.0.0.1:8145
-node --test test/*.test.mjs             # unit tests (classification / accuracy / PGN)
+npm ci && npm run build       # Vite + TypeScript -> dist/
+node server/server.cjs        # serves dist/ at http://127.0.0.1:8145
+npm test                      # vitest (classification / accuracy / PGN / server)
+node test/browser-fixture.mjs # real tab/chip click wiring (needs Chrome)
 ```
+
+## Layout (phase 2)
+
+TypeScript sources in `src/` (app, engine worker wrapper, chess-math,
+replay-guards), bundled by Vite; `public/engine` (Stockfish WASM) and
+`public/vendor` (chess.js) ship unmodified. Accuracy calibration:
+[docs/accuracy.md](docs/accuracy.md). Licenses: GPL-3.0-or-later for this
+project, [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for components.
 
 ## Notes
 

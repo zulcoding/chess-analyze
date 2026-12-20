@@ -1,7 +1,8 @@
 // Stockfish Web Worker wrapper: queue, timeouts, cancel, restart.
 // Extracted from app.js so worker failure modes are unit-testable with a fake worker.
 export class Engine {
-  constructor({ createWorker, onStatus } = {}) {
+  [key: string]: any;
+  constructor({ createWorker, onStatus }: any = {}) {
     this.createWorker = createWorker || ((file) => new Worker(file));
     this.onStatus = onStatus || (() => {});
     this.queue = Promise.resolve();
@@ -97,7 +98,7 @@ export class Engine {
   // A cancel token owns one search request (queued or active).
   createToken() { return { cancelled: false }; }
   // opts: {depth, movetime, multipv, skill, elo, onInfo, timeoutMs, token}
-  search(fen, opts = {}) {
+  search(fen: string, opts: any = {}) {
     const run = async () => {
       if (opts.token?.cancelled) throw new Error('cancelled');
       await this.ready;

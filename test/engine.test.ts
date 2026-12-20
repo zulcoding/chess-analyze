@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert';
-import { Engine } from '../public/js/engine.js';
+import { Engine } from '../src/engine';
 
 // Deterministic fake Stockfish worker.
 class FakeWorker {

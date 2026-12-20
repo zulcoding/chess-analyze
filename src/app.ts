@@ -1,9 +1,11 @@
+import './app.css';
+// @ts-ignore vendored static asset, external in vite.config.ts
 import { Chess } from '/vendor/chess.js';
-import { Engine } from '/js/engine.js?v=7';
-import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from '/js/chess-math.js?v=7';
-import { canUseReplayControls, canCollapseMovesSheet, createReplayAutoplay } from '/js/replay-guards.js?v=9';
+import { Engine } from './engine';
+import { winPercent, scoreToWhiteCp, gameAccuracy, classify, LABELS, formatEval, validateReviewCache } from './chess-math';
+import { canUseReplayControls, canCollapseMovesSheet, createReplayAutoplay } from './replay-guards';
 
-const $ = (id) => document.getElementById(id);
+const $ = (id: string): any => document.getElementById(id);
 const PIECES = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
 const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const SAMPLE_PGN = `[Event "Opera Game"]
@@ -37,7 +39,7 @@ for (const line of BOOK_LINES) {
 const engine = new Engine({ onStatus: (t) => { $('engine-status').textContent = t; } });
 
 // ---------- State ----------
-const state = {
+const state: any = {
   tab: 'review',
   orientation: 'w',
   game: null,          // {headers, moves:[verbose], fens:[], pgn}
@@ -361,7 +363,7 @@ async function runReview() {
   const depth = +$('review-depth').value;
   const pgnHash = await pgnIdentity(game.pgn);
   if (stale()) return;
-  const cacheKey = pgnHash ? 'review:v3:' + pgnHash + ':' + depth : null;
+  const cacheKey = pgnHash ? 'review:v4:' + pgnHash + ':' + depth : null;
   let cached = null;
   try { cached = cacheKey ? localStorage.getItem(cacheKey) : null; } catch { cached = null; /* storage blocked = cache miss */ }
   if (cached) {
@@ -459,11 +461,11 @@ async function runReview() {
     accMoves.push({ color: m.color, winBefore, winAfter });
   }
   state.review = {
-    positions, labels, accuracy: gameAccuracy(null, accMoves), depth,
+    positions, labels, accuracy: gameAccuracy(positions.map((p) => winPercent(p.whiteCp)), accMoves), depth,
     seconds: Math.round((performance.now() - started) / 100) / 10,
   };
   try {
-    if (cacheKey) localStorage.setItem(cacheKey, JSON.stringify({ v: 3, pgnHash, depth, review: state.review }));
+    if (cacheKey) localStorage.setItem(cacheKey, JSON.stringify({ v: 4, pgnHash, depth, review: state.review }));
   } catch { /* storage full/blocked */ }
   state.reviewing = false;
   $('btn-review').disabled = false;
@@ -863,10 +865,10 @@ function afterBotGameMove(fromBot = false) {
 }
 
 // ---------- Wiring ----------
-document.querySelectorAll('.tab').forEach((t) => {
+document.querySelectorAll('.tab').forEach((t: any) => {
   t.onclick = () => {
     document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
-    document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + t.dataset.tab));
+    document.querySelectorAll('.tabpane').forEach((p: any) => p.classList.toggle('active', p.id === 'tab-' + t.dataset.tab));
     state.tab = t.dataset.tab;
     stopPlay();
     syncReplayControls();
@@ -966,7 +968,7 @@ $('btn-end').onclick = () => replayStep(() => { if (state.game) goToPly(state.ga
 $('btn-flip').onclick = () => { state.orientation = state.orientation === 'w' ? 'b' : 'w'; renderBoard(); };
 $('chk-arrow').onchange = renderBoard;
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input,textarea,select')) return;
+  if ((e.target as any).matches('input,textarea,select')) return;
   if (!canUseReplayControls(state.tab)) return;
   if (e.key === 'ArrowLeft') replayStep(() => goToPly(state.ply - 1));
   if (e.key === 'ArrowRight') replayStep(() => goToPly(state.ply + 1));
@@ -994,7 +996,7 @@ $('btn-retry').onclick = startRetry;
 $('btn-to-analysis').onclick = () => {
   state.analysis.load(state.game.fens[state.ply]);
   state.analysisHistory = [];
-  document.querySelector('[data-tab="analysis"]').click();
+  (document.querySelector('[data-tab="analysis"]') as any).click();
 };
 $('btn-load-fen').onclick = () => {
   try {
@@ -1042,7 +1044,7 @@ $('btn-resign').onclick = () => {
 $('btn-review-bot').onclick = () => {
   const pgn = state.bot.chess.pgn();
   $('pgn-input').value = pgn;
-  document.querySelector('[data-tab="review"]').click();
+  (document.querySelector('[data-tab="review"]') as any).click();
   loadPgn(pgn);
   runReview();
 };

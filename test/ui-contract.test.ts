@@ -1,10 +1,10 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 
-const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-const css = readFileSync(new URL('../public/css/app.css', import.meta.url), 'utf8');
-const app = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
+const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../src/app.ts', import.meta.url), 'utf8');
 
 // Every Phase 1 element id app.js depends on must survive the restyle once.
 const PHASE1_IDS = [
@@ -42,7 +42,7 @@ test('Gambit thumb row: First/Prev/Play/Next/Flip, Next highlighted', () => {
 test('replay controls restricted to Review; sheet stays open during retry', () => {
   // Runtime behavior is covered in replay-guards.test.mjs; here we pin the
   // wiring so the guards cannot be silently unwired from the UI.
-  assert.match(app, /from '\/js\/replay-guards\.js/);
+  assert.match(app, /from '\.\/replay-guards'/);
   assert.match(app, /createReplayAutoplay\(\{/);
   assert.match(app, /canRun: \(\) => canUseReplayControls\(state\.tab\)/);
   assert.match(app, /function syncReplayControls\(\)/);

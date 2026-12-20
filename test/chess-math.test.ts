@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert';
-import { winPercent, scoreToWhiteCp, moveAccuracy, gameAccuracy, classify, validateReviewCache } from '../public/js/chess-math.js';
+import { winPercent, scoreToWhiteCp, moveAccuracy, gameAccuracy, classify, validateReviewCache } from '../src/chess-math';
 import { Chess } from '../public/vendor/chess.js';
 
 test('winPercent monotonic and bounded', () => {
@@ -40,8 +40,9 @@ test('classify labels', () => {
   assert.equal(classify({ loss: 0, isBest: true }), 'best');
   assert.equal(classify({ loss: 0.5, isBest: false, sacrifice: 3, winAfter: 60 }), 'brilliant');
   assert.equal(classify({ loss: 1, isBest: true, gapToSecond: 20, winBefore: 60 }), 'great');
-  assert.equal(classify({ loss: 2, isBest: false }), 'excellent');
-  assert.equal(classify({ loss: 5, isBest: false }), 'good');
+  assert.equal(classify({ loss: 1, isBest: false }), 'excellent');
+  assert.equal(classify({ loss: 2, isBest: false }), 'good'); // phase2 tighter bands
+  assert.equal(classify({ loss: 5, isBest: false }), 'inaccuracy');
   assert.equal(classify({ loss: 8, isBest: false }), 'inaccuracy');
   assert.equal(classify({ loss: 15, isBest: false }), 'mistake');
   assert.equal(classify({ loss: 35, isBest: false }), 'blunder');
@@ -61,7 +62,7 @@ test('PGN parsing via chess.js (Opera game fragment)', () => {
 
 test('validateReviewCache rejects identity/shape mismatch', () => {
   const review = { positions: [{ whiteCp: 0 }, { whiteCp: 10 }], labels: ['best'], accuracy: { w: 90, b: 80 } };
-  const good = { v: 3, pgnHash: 'abc', depth: 15, review };
+  const good = { v: 4, pgnHash: 'abc', depth: 15, review };
   assert.equal(validateReviewCache(good, { pgnHash: 'abc', depth: 15, moves: 1 }), review);
   assert.equal(validateReviewCache(good, { pgnHash: 'xyz', depth: 15, moves: 1 }), null);
   assert.equal(validateReviewCache(good, { pgnHash: 'abc', depth: 14, moves: 1 }), null);
