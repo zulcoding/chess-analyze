@@ -1,6 +1,6 @@
 import { test, beforeAll as before, afterAll as after } from 'vitest';
 import assert from 'node:assert';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -267,6 +267,14 @@ function getGzipBody(port) {
   });
 }
 
+async function waitForHealth(port) {
+  for (let i = 0; i < 50; i++) {
+    try { if ((await fetch(`http://127.0.0.1:${port}/healthz`)).ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`server on port ${port} did not start`);
+}
+
 test('gzip body follows file replacement at the same path (no stale cache)', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-gzip-'));
   writeCompleteBuild(root);
@@ -274,47 +282,78 @@ test('gzip body follows file replacement at the same path (no stale cache)', asy
   const page = (marker, pad) =>
     `<script type="module" src="/assets/index-test.js"></script>${marker.repeat(pad)}`;
   fs.writeFileSync(index, page('A', 2000)); // > 1024: gzip path
+  const timestamp = 1_700_000_000;
+  fs.utimesSync(index, timestamp, timestamp);
+  const original = fs.statSync(index);
   const { child } = spawnServer(root, 18151);
   try {
-    for (let i = 0; i < 50; i++) {
-      try { if ((await fetch('http://127.0.0.1:18151/healthz')).ok) break; } catch {}
-      await new Promise((r) => setTimeout(r, 100));
-    }
+    await waitForHealth(18151);
     assert.match(await getGzipBody(18151), /AAAA/);
+    // Timestamp-preserving redeploy in place: only ctime changes in the cache identity.
+    fs.writeFileSync(index, page('B', 2000));
+    fs.utimesSync(index, timestamp, timestamp);
+    const preserved = fs.statSync(index);
+    assert.equal(preserved.ino, original.ino);
+    assert.equal(preserved.mtimeMs, original.mtimeMs);
+    assert.equal(preserved.size, original.size);
+    assert.notEqual(preserved.ctimeMs, original.ctimeMs);
+    const afterPreserved = await getGzipBody(18151);
+    assert.match(afterPreserved, /BBBB/, 'stale gzip body served with preserved mtime');
     // Redeploy in place (same ino, new size/mtime).
-    fs.writeFileSync(index, page('B', 3000));
+    fs.writeFileSync(index, page('C', 3000));
     const afterRewrite = await getGzipBody(18151);
-    assert.match(afterRewrite, /BBBB/);
-    assert.ok(!afterRewrite.includes('AAAA'), 'stale gzip body served after rewrite');
+    assert.match(afterRewrite, /CCCC/);
+    assert.ok(!afterRewrite.includes('BBBB'), 'stale gzip body served after rewrite');
     // Atomic redeploy via rename: same size, new ino.
     const tmp = path.join(root, 'index.html.next');
-    fs.writeFileSync(tmp, page('C', 3000));
+    fs.writeFileSync(tmp, page('D', 3000));
     fs.renameSync(tmp, index);
     const afterRename = await getGzipBody(18151);
-    assert.match(afterRename, /CCCC/);
-    assert.ok(!afterRename.includes('BBBB'), 'stale gzip body served after rename');
+    assert.match(afterRename, /DDDD/);
+    assert.ok(!afterRename.includes('CCCC'), 'stale gzip body served after rename');
   } finally {
     child.kill();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
+test.skipIf(process.platform === 'win32')('static FIFO returns 404 without a writer', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-fifo-'));
+  let child;
+  try {
+    writeCompleteBuild(root);
+    execFileSync('mkfifo', [path.join(root, 'pipe.txt')]);
+    ({ child } = spawnServer(root, 18152));
+    await waitForHealth(18152);
+    const res = await fetch('http://127.0.0.1:18152/pipe.txt', { signal: AbortSignal.timeout(3000) });
+    assert.equal(res.status, 404);
+  } finally {
+    child?.kill();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 10000);
+
 test('gzip cache is identity-checked and LRU-bounded', () => {
   gzipCache.clear();
   try {
-    const stat = { ino: 1, mtimeMs: 1000, size: 2048 };
-    gzipCachePut('/x', stat, Buffer.from('gz'));
-    assert.equal(gzipCacheGet('/x', stat).toString(), 'gz');
+    const stat = { ino: 1, mtimeMs: 1000, ctimeMs: 1000, size: 2048 };
+    const gz = Buffer.from('gz');
+    gzipCachePut('/x', stat, gz);
+    assert.equal(gzipCacheGet('/x', stat), gz);
     // Same path, changed file identity: must miss, never serve stale.
     assert.equal(gzipCacheGet('/x', { ...stat, mtimeMs: 2000 }), null);
+    assert.equal(gzipCacheGet('/x', { ...stat, ctimeMs: 2000 }), null);
     assert.equal(gzipCacheGet('/x', { ...stat, ino: 2 }), null);
     assert.equal(gzipCacheGet('/x', { ...stat, size: 4096 }), null);
-    for (let i = 0; i < GZIP_CACHE_MAX + 5; i++) {
-      gzipCachePut(`/f${i}`, { ino: i, mtimeMs: 1, size: 2048 }, Buffer.from('gz'));
+    gzipCache.clear();
+    for (let i = 0; i < GZIP_CACHE_MAX; i++) {
+      gzipCachePut(`/f${i}`, stat, gz);
     }
+    assert.equal(gzipCacheGet('/f0', stat), gz, 'oldest entry is a cache hit');
+    gzipCachePut('/new', stat, gz);
     assert.equal(gzipCache.size, GZIP_CACHE_MAX);
-    assert.equal(gzipCacheGet('/f0', { ino: 0, mtimeMs: 1, size: 2048 }), null, 'oldest evicted');
-    assert.ok(gzipCacheGet(`/f${GZIP_CACHE_MAX + 4}`,
-      { ino: GZIP_CACHE_MAX + 4, mtimeMs: 1, size: 2048 }), 'newest retained');
+    assert.equal(gzipCacheGet('/f1', stat), null, 'least recently used entry evicted');
+    assert.equal(gzipCacheGet('/f0', stat), gz, 'refreshed entry retained');
+    assert.equal(gzipCacheGet('/new', stat), gz, 'newest entry retained');
   } finally { gzipCache.clear(); }
 });

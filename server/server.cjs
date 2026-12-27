@@ -71,24 +71,22 @@ const TYPES = {
   '.ico': 'image/x-icon',
 };
 // Gzip bodies cached per path, validated against the file's identity
-// (ino + mtime + size from fstat on the opened fd). Keying by path alone
-// served the pre-redeploy body forever to gzip clients after a file was
-// replaced at the same path (index.html is not content-hashed), while
-// non-gzip clients saw the new file. Bounded LRU so a long-lived server
-// cannot accumulate one entry per path ever requested.
+// (ino + mtime + ctime + size from fstat on the opened fd). ctime also
+// catches in-place redeploys that preserve both mtime and size.
+// Bounded LRU so a long-lived server cannot accumulate one entry per path.
 const gzipCache = new Map();
 const GZIP_CACHE_MAX = 64;
 function gzipCacheGet(filePath, stat) {
   const entry = gzipCache.get(filePath);
   if (!entry || entry.ino !== stat.ino || entry.mtimeMs !== stat.mtimeMs
-      || entry.size !== stat.size) return null;
+      || entry.ctimeMs !== stat.ctimeMs || entry.size !== stat.size) return null;
   gzipCache.delete(filePath);
   gzipCache.set(filePath, entry); // refresh LRU order
   return entry.gz;
 }
 function gzipCachePut(filePath, stat, gz) {
   gzipCache.delete(filePath);
-  gzipCache.set(filePath, { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size, gz });
+  gzipCache.set(filePath, { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, gz });
   while (gzipCache.size > GZIP_CACHE_MAX) {
     gzipCache.delete(gzipCache.keys().next().value);
   }
@@ -225,11 +223,10 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, headers);
     res.end(req.method === 'HEAD' ? undefined : body);
   };
-  // Open + fstat so the cache identity describes the same inode we read;
-  // a redeploy replacing the file (new ino/mtime/size) misses the cache
-  // instead of serving the stale gzip body. Non-regular files 404 rather
-  // than blocking a read on e.g. a FIFO.
-  fs.open(filePath, 'r', (openErr, fd) => {
+  // fstat the same fd we read. Open non-blocking so a FIFO cannot wait for
+  // a writer before fstat gets a chance to reject it.
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+  fs.open(filePath, flags, (openErr, fd) => {
     if (openErr) return notFound();
     fs.fstat(fd, (statErr, stat) => {
       if (statErr || !stat.isFile()) {
@@ -249,8 +246,7 @@ const server = http.createServer(async (req, res) => {
         if (readErr) return notFound();
         if (acceptGzip && data.length > 1024) {
           const gz = zlib.gzipSync(data, { level: 9 });
-          // Only cache when the bytes read still match the fstat identity;
-          // a file mutated mid-read is served fresh but never cached.
+          // Don't cache a body whose length disagrees with the pre-read stat.
           if (data.length === stat.size) gzipCachePut(filePath, stat, gz);
           return send(gz, true);
         }
