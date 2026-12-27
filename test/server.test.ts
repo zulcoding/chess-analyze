@@ -2,8 +2,10 @@ import { test, beforeAll as before, afterAll as after } from 'vitest';
 import assert from 'node:assert';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 const PORT = 18145;
 let proc;
@@ -50,7 +52,8 @@ test('index served with COOP/COEP headers', async () => {
 });
 
 import { createRequire } from 'node:module';
-const { fetchJson, validateBuild } = createRequire(import.meta.url)('../server/server.cjs');
+const { fetchJson, validateBuild, gzipCache, gzipCacheGet, gzipCachePut, GZIP_CACHE_MAX } =
+  createRequire(import.meta.url)('../server/server.cjs');
 
 test('redirect to disallowed origin is rejected before following', async () => {
   const calls = [];
@@ -245,4 +248,73 @@ test('validateBuild reports full index.html read failure (injected error)', () =
     assert.ok(validateBuild(dir).some((m) => m.includes('index.html')),
       'full index read failure must be reported');
   } finally { fs.readFileSync = orig; fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Gzip cache was keyed by path alone: after a redeploy replaced a file at
+// the same path, gzip clients kept receiving the old body until restart
+// (index.html is not content-hashed), while plain clients saw the new one.
+function getGzipBody(port) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: '/', headers: { 'Accept-Encoding': 'gzip' } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const body = Buffer.concat(chunks);
+        assert.equal(res.headers['content-encoding'], 'gzip');
+        resolve(zlib.gunzipSync(body).toString());
+      });
+    }).on('error', reject);
+  });
+}
+
+test('gzip body follows file replacement at the same path (no stale cache)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chess-gzip-'));
+  writeCompleteBuild(root);
+  const index = path.join(root, 'index.html');
+  const page = (marker, pad) =>
+    `<script type="module" src="/assets/index-test.js"></script>${marker.repeat(pad)}`;
+  fs.writeFileSync(index, page('A', 2000)); // > 1024: gzip path
+  const { child } = spawnServer(root, 18151);
+  try {
+    for (let i = 0; i < 50; i++) {
+      try { if ((await fetch('http://127.0.0.1:18151/healthz')).ok) break; } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.match(await getGzipBody(18151), /AAAA/);
+    // Redeploy in place (same ino, new size/mtime).
+    fs.writeFileSync(index, page('B', 3000));
+    const afterRewrite = await getGzipBody(18151);
+    assert.match(afterRewrite, /BBBB/);
+    assert.ok(!afterRewrite.includes('AAAA'), 'stale gzip body served after rewrite');
+    // Atomic redeploy via rename: same size, new ino.
+    const tmp = path.join(root, 'index.html.next');
+    fs.writeFileSync(tmp, page('C', 3000));
+    fs.renameSync(tmp, index);
+    const afterRename = await getGzipBody(18151);
+    assert.match(afterRename, /CCCC/);
+    assert.ok(!afterRename.includes('BBBB'), 'stale gzip body served after rename');
+  } finally {
+    child.kill();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('gzip cache is identity-checked and LRU-bounded', () => {
+  gzipCache.clear();
+  try {
+    const stat = { ino: 1, mtimeMs: 1000, size: 2048 };
+    gzipCachePut('/x', stat, Buffer.from('gz'));
+    assert.equal(gzipCacheGet('/x', stat).toString(), 'gz');
+    // Same path, changed file identity: must miss, never serve stale.
+    assert.equal(gzipCacheGet('/x', { ...stat, mtimeMs: 2000 }), null);
+    assert.equal(gzipCacheGet('/x', { ...stat, ino: 2 }), null);
+    assert.equal(gzipCacheGet('/x', { ...stat, size: 4096 }), null);
+    for (let i = 0; i < GZIP_CACHE_MAX + 5; i++) {
+      gzipCachePut(`/f${i}`, { ino: i, mtimeMs: 1, size: 2048 }, Buffer.from('gz'));
+    }
+    assert.equal(gzipCache.size, GZIP_CACHE_MAX);
+    assert.equal(gzipCacheGet('/f0', { ino: 0, mtimeMs: 1, size: 2048 }), null, 'oldest evicted');
+    assert.ok(gzipCacheGet(`/f${GZIP_CACHE_MAX + 4}`,
+      { ino: GZIP_CACHE_MAX + 4, mtimeMs: 1, size: 2048 }), 'newest retained');
+  } finally { gzipCache.clear(); }
 });

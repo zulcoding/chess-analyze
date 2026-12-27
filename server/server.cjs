@@ -70,7 +70,29 @@ const TYPES = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
 };
+// Gzip bodies cached per path, validated against the file's identity
+// (ino + mtime + size from fstat on the opened fd). Keying by path alone
+// served the pre-redeploy body forever to gzip clients after a file was
+// replaced at the same path (index.html is not content-hashed), while
+// non-gzip clients saw the new file. Bounded LRU so a long-lived server
+// cannot accumulate one entry per path ever requested.
 const gzipCache = new Map();
+const GZIP_CACHE_MAX = 64;
+function gzipCacheGet(filePath, stat) {
+  const entry = gzipCache.get(filePath);
+  if (!entry || entry.ino !== stat.ino || entry.mtimeMs !== stat.mtimeMs
+      || entry.size !== stat.size) return null;
+  gzipCache.delete(filePath);
+  gzipCache.set(filePath, entry); // refresh LRU order
+  return entry.gz;
+}
+function gzipCachePut(filePath, stat, gz) {
+  gzipCache.delete(filePath);
+  gzipCache.set(filePath, { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size, gz });
+  while (gzipCache.size > GZIP_CACHE_MAX) {
+    gzipCache.delete(gzipCache.keys().next().value);
+  }
+}
 
 
 // ---- Import proxy: Chess.com / Lichess public APIs (no passwords) ----
@@ -182,11 +204,13 @@ const server = http.createServer(async (req, res) => {
   if (filePath !== ROOT && !filePath.startsWith(ROOT + path.sep)) {
     res.writeHead(403); return res.end('forbidden');
   }
-  fs.readFile(filePath, (err, data) => {
-    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found'); }
-    const ext = path.extname(filePath);
+  const notFound = () => {
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('not found');
+  };
+  const send = (body, gzipped) => {
     const headers = {
-      'Content-Type': TYPES[ext] || 'application/octet-stream',
+      'Content-Type': TYPES[path.extname(filePath)] || 'application/octet-stream',
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',
       'Cross-Origin-Resource-Policy': 'same-origin',
@@ -195,19 +219,44 @@ const server = http.createServer(async (req, res) => {
       'Cache-Control': pathname.startsWith('/engine/')
         ? 'public, max-age=31536000, immutable'
         : 'public, max-age=3600',
+      'Content-Length': body.length,
     };
-    const acceptGzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
-    if (acceptGzip && data.length > 1024) {
-      let gz = gzipCache.get(filePath);
-      if (!gz) { gz = zlib.gzipSync(data, { level: 9 }); gzipCache.set(filePath, gz); }
-      headers['Content-Encoding'] = 'gzip';
-      headers['Content-Length'] = gz.length;
-      res.writeHead(200, headers);
-      return res.end(req.method === 'HEAD' ? undefined : gz);
-    }
-    headers['Content-Length'] = data.length;
+    if (gzipped) headers['Content-Encoding'] = 'gzip';
     res.writeHead(200, headers);
-    res.end(req.method === 'HEAD' ? undefined : data);
+    res.end(req.method === 'HEAD' ? undefined : body);
+  };
+  // Open + fstat so the cache identity describes the same inode we read;
+  // a redeploy replacing the file (new ino/mtime/size) misses the cache
+  // instead of serving the stale gzip body. Non-regular files 404 rather
+  // than blocking a read on e.g. a FIFO.
+  fs.open(filePath, 'r', (openErr, fd) => {
+    if (openErr) return notFound();
+    fs.fstat(fd, (statErr, stat) => {
+      if (statErr || !stat.isFile()) {
+        fs.close(fd, () => {});
+        return notFound();
+      }
+      const acceptGzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+      if (acceptGzip && stat.size > 1024) {
+        const cached = gzipCacheGet(filePath, stat);
+        if (cached) {
+          fs.close(fd, () => {});
+          return send(cached, true);
+        }
+      }
+      fs.readFile(fd, (readErr, data) => {
+        fs.close(fd, () => {});
+        if (readErr) return notFound();
+        if (acceptGzip && data.length > 1024) {
+          const gz = zlib.gzipSync(data, { level: 9 });
+          // Only cache when the bytes read still match the fstat identity;
+          // a file mutated mid-read is served fresh but never cached.
+          if (data.length === stat.size) gzipCachePut(filePath, stat, gz);
+          return send(gz, true);
+        }
+        send(data, false);
+      });
+    });
   });
 });
 if (require.main === module) {
@@ -221,4 +270,7 @@ if (require.main === module) {
   }
   server.listen(PORT, '127.0.0.1', () => console.log(`chess-analyze listening on 127.0.0.1:${PORT}`));
 }
-module.exports = { fetchJson, importGames, server, validateBuild, ROOT };
+module.exports = {
+  fetchJson, importGames, server, validateBuild, ROOT,
+  gzipCache, gzipCacheGet, gzipCachePut, GZIP_CACHE_MAX,
+};
