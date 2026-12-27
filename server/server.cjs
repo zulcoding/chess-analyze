@@ -70,7 +70,27 @@ const TYPES = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
 };
+// Gzip bodies cached per path, validated against the file's identity
+// (ino + mtime + ctime + size from fstat on the opened fd). ctime also
+// catches in-place redeploys that preserve both mtime and size.
+// Bounded LRU so a long-lived server cannot accumulate one entry per path.
 const gzipCache = new Map();
+const GZIP_CACHE_MAX = 64;
+function gzipCacheGet(filePath, stat) {
+  const entry = gzipCache.get(filePath);
+  if (!entry || entry.ino !== stat.ino || entry.mtimeMs !== stat.mtimeMs
+      || entry.ctimeMs !== stat.ctimeMs || entry.size !== stat.size) return null;
+  gzipCache.delete(filePath);
+  gzipCache.set(filePath, entry); // refresh LRU order
+  return entry.gz;
+}
+function gzipCachePut(filePath, stat, gz) {
+  gzipCache.delete(filePath);
+  gzipCache.set(filePath, { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, gz });
+  while (gzipCache.size > GZIP_CACHE_MAX) {
+    gzipCache.delete(gzipCache.keys().next().value);
+  }
+}
 
 
 // ---- Import proxy: Chess.com / Lichess public APIs (no passwords) ----
@@ -182,11 +202,13 @@ const server = http.createServer(async (req, res) => {
   if (filePath !== ROOT && !filePath.startsWith(ROOT + path.sep)) {
     res.writeHead(403); return res.end('forbidden');
   }
-  fs.readFile(filePath, (err, data) => {
-    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found'); }
-    const ext = path.extname(filePath);
+  const notFound = () => {
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('not found');
+  };
+  const send = (body, gzipped) => {
     const headers = {
-      'Content-Type': TYPES[ext] || 'application/octet-stream',
+      'Content-Type': TYPES[path.extname(filePath)] || 'application/octet-stream',
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',
       'Cross-Origin-Resource-Policy': 'same-origin',
@@ -195,19 +217,42 @@ const server = http.createServer(async (req, res) => {
       'Cache-Control': pathname.startsWith('/engine/')
         ? 'public, max-age=31536000, immutable'
         : 'public, max-age=3600',
+      'Content-Length': body.length,
     };
-    const acceptGzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
-    if (acceptGzip && data.length > 1024) {
-      let gz = gzipCache.get(filePath);
-      if (!gz) { gz = zlib.gzipSync(data, { level: 9 }); gzipCache.set(filePath, gz); }
-      headers['Content-Encoding'] = 'gzip';
-      headers['Content-Length'] = gz.length;
-      res.writeHead(200, headers);
-      return res.end(req.method === 'HEAD' ? undefined : gz);
-    }
-    headers['Content-Length'] = data.length;
+    if (gzipped) headers['Content-Encoding'] = 'gzip';
     res.writeHead(200, headers);
-    res.end(req.method === 'HEAD' ? undefined : data);
+    res.end(req.method === 'HEAD' ? undefined : body);
+  };
+  // fstat the same fd we read. Open non-blocking so a FIFO cannot wait for
+  // a writer before fstat gets a chance to reject it.
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+  fs.open(filePath, flags, (openErr, fd) => {
+    if (openErr) return notFound();
+    fs.fstat(fd, (statErr, stat) => {
+      if (statErr || !stat.isFile()) {
+        fs.close(fd, () => {});
+        return notFound();
+      }
+      const acceptGzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+      if (acceptGzip && stat.size > 1024) {
+        const cached = gzipCacheGet(filePath, stat);
+        if (cached) {
+          fs.close(fd, () => {});
+          return send(cached, true);
+        }
+      }
+      fs.readFile(fd, (readErr, data) => {
+        fs.close(fd, () => {});
+        if (readErr) return notFound();
+        if (acceptGzip && data.length > 1024) {
+          const gz = zlib.gzipSync(data, { level: 9 });
+          // Don't cache a body whose length disagrees with the pre-read stat.
+          if (data.length === stat.size) gzipCachePut(filePath, stat, gz);
+          return send(gz, true);
+        }
+        send(data, false);
+      });
+    });
   });
 });
 if (require.main === module) {
@@ -221,4 +266,7 @@ if (require.main === module) {
   }
   server.listen(PORT, '127.0.0.1', () => console.log(`chess-analyze listening on 127.0.0.1:${PORT}`));
 }
-module.exports = { fetchJson, importGames, server, validateBuild, ROOT };
+module.exports = {
+  fetchJson, importGames, server, validateBuild, ROOT,
+  gzipCache, gzipCacheGet, gzipCachePut, GZIP_CACHE_MAX,
+};
